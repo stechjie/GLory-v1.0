@@ -665,12 +665,18 @@ func _update_3v3_dividers() -> void:
 			var p_left := _world_to_arena(_sim_to_world_pos(Vector2(visual_min.x, sy), false))
 			var p_right := _world_to_arena(_sim_to_world_pos(Vector2(visual_max.x, sy), false))
 			var wall := _final_lane_walls[i]
-			wall.position = (p_left + p_right) * 0.5
-			wall.rotation = (p_right - p_left).angle()
+			var center := (p_left + p_right) * 0.5
+			var angle := (p_right - p_left).angle()
+			if wall.position != center:
+				wall.position = center
+			if wall.rotation != angle:
+				wall.rotation = angle
 			# Final-only horizontal light wall: preserve its full lane width, but keep
 			# the painted ridge close to the floor so it no longer cuts across faces
 			# and weapons. This remains independent of the native 3D lane wards.
-			wall.scale = Vector2(maxf(0.1, p_left.distance_to(p_right) / 1024.0), FinalLaneLightWall2D.SCREEN_HEIGHT_SCALE)
+			var wall_scale := Vector2(maxf(0.1, p_left.distance_to(p_right) / 1024.0), FinalLaneLightWall2D.SCREEN_HEIGHT_SCALE)
+			if wall.scale != wall_scale:
+				wall.scale = wall_scale
 			if not wall.is_released() and _should_release_3v3_boundary(i):
 				wall.play_release()
 		return

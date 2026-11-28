@@ -41,6 +41,11 @@ var animated := false
 
 const MOTE_COUNT := 9
 
+# Reuse identical circle geometry only on the validated iOS path. Other
+# platforms keep CanvasItem.draw_circle and its original drawing behavior.
+var _ios_reuse_circle_mesh := OS.has_feature("ios")
+var _disk_mesh: ArrayMesh
+
 
 func set_category(value: String) -> void:
 	category = value
@@ -61,6 +66,8 @@ func card_origin() -> Vector2:
 
 
 func _ready() -> void:
+	if _ios_reuse_circle_mesh:
+		_disk_mesh = _make_disk_mesh()
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	resized.connect(queue_redraw)
 
@@ -95,7 +102,7 @@ func _draw() -> void:
 		pulse = 0.78 + 0.22 * sin(anim_time * 1.75 + anim_phase)
 	for i in 28:
 		var t := float(i) / 27.0
-		draw_circle(ICON_CENTER, ICON_GLOW_RADIUS * (1.0 - t * 0.85) * (0.96 + 0.04 * pulse), Color(a.r, a.g, a.b, (0.035 + t * 0.02) * pulse))
+		_draw_disk(ICON_CENTER, ICON_GLOW_RADIUS * (1.0 - t * 0.85) * (0.96 + 0.04 * pulse), Color(a.r, a.g, a.b, (0.035 + t * 0.02) * pulse))
 	if animated:
 		_draw_motes(a)
 	_outline(panel, GOLD_DARK, 4.0)
@@ -120,10 +127,10 @@ func _draw() -> void:
 	_gem(Vector2(300, 18), 9.0, a)
 
 	# 底部徽章：金圈 + 深色章面（徽记由 TreasureCardView 叠上）
-	draw_circle(MEDAL_CENTER, MEDAL_RADIUS + 10.0, GOLD_DARK)
-	draw_circle(MEDAL_CENTER, MEDAL_RADIUS + 7.0, GOLD)
-	draw_circle(MEDAL_CENTER, MEDAL_RADIUS + 2.0, GOLD_DARK)
-	draw_circle(MEDAL_CENTER, MEDAL_RADIUS, Color("1b1520"))
+	_draw_disk(MEDAL_CENTER, MEDAL_RADIUS + 10.0, GOLD_DARK)
+	_draw_disk(MEDAL_CENTER, MEDAL_RADIUS + 7.0, GOLD)
+	_draw_disk(MEDAL_CENTER, MEDAL_RADIUS + 2.0, GOLD_DARK)
+	_draw_disk(MEDAL_CENTER, MEDAL_RADIUS, Color("1b1520"))
 	draw_arc(MEDAL_CENTER, MEDAL_RADIUS - 6.0, 0.0, TAU, 64, Color(a.r, a.g, a.b, 0.55), 2.0, true)
 	draw_arc(MEDAL_CENTER, MEDAL_RADIUS + 7.0, PI * 1.15, PI * 1.6, 24, GOLD_HI, 2.0, true)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -140,8 +147,8 @@ func _draw_motes(a: Color) -> void:
 		var fade := sin(t * PI)
 		var r := 2.2 + fmod(seed * 13.0, 2.6)
 		var col := a.lightened(0.45)
-		draw_circle(Vector2(x, y), r * 2.4, Color(col.r, col.g, col.b, 0.10 * fade))
-		draw_circle(Vector2(x, y), r, Color(col.r, col.g, col.b, 0.75 * fade))
+		_draw_disk(Vector2(x, y), r * 2.4, Color(col.r, col.g, col.b, 0.10 * fade))
+		_draw_disk(Vector2(x, y), r, Color(col.r, col.g, col.b, 0.75 * fade))
 
 
 # 切角矩形（八边形）。
@@ -187,3 +194,35 @@ func _gem(center: Vector2, r: float, col: Color) -> void:
 	_gradient(inner, col.lightened(0.35), col.darkened(0.35))
 	var hi := PackedVector2Array([center + Vector2(0, -r * 0.8), center + Vector2(r * 0.35, -r * 0.3), center + Vector2(-r * 0.35, -r * 0.3)])
 	_fill(hi, Color(1, 1, 1, 0.55))
+
+
+# Same 64-segment triangle fan as Godot 4.7 canvas_item_add_ellipse, used by
+# filled, non-antialiased draw_circle. Keep float precision and index order;
+# only the per-call position/radius/color move into the mesh draw transform.
+static func _make_disk_mesh() -> ArrayMesh:
+	const SEGMENTS := 64
+	var points := PackedVector2Array()
+	var indices := PackedInt32Array()
+	var step := PackedFloat32Array([TAU / SEGMENTS])[0]
+	for i in SEGMENTS + 1:
+		points.append(Vector2.from_angle(i * step))
+	points.append(Vector2.ZERO)
+	for i in SEGMENTS:
+		indices.append(SEGMENTS + 1)
+		indices.append(i)
+		indices.append(i + 1)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var disk := ArrayMesh.new()
+	disk.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return disk
+
+
+func _draw_disk(center: Vector2, radius: float, color: Color) -> void:
+	if _disk_mesh == null:
+		draw_circle(center, radius, color)
+		return
+	var transform := Transform2D(Vector2(radius, 0), Vector2(0, radius), center)
+	draw_mesh(_disk_mesh, null, transform, color)

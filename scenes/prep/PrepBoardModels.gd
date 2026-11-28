@@ -70,9 +70,10 @@ func _sync_four_star_actor(actor: Node3D, cell: Dictionary) -> void:
 	# 那份要被关掉，不能留着。（这个模块只有备战页用，战斗里没有「可升」状态。）
 	FOUR_STAR_READY_AURA.sync(actor, 0, affinity, 1.0)
 	_sync_four_star_ready_glow(actor, state)
-	var aura := FOUR_STAR_AURA.sync(actor, 2 if state == 2 else 0, affinity, 1.0)
-	if aura != null and _four_star_hold_uids.has(str(cell.get("uid", ""))):
-		aura.visible = false
+	var fitted_transform: Variant = actor.get_meta("four_star_aura_v2_transform") if actor.has_meta("four_star_aura_v2_transform") else null
+	var show_aura := not _four_star_hold_uids.has(str(cell.get("uid", "")))
+	var aura := FOUR_STAR_AURA.sync(actor, 2 if state == 2 else 0, affinity, 1.0,
+		false, fitted_transform, show_aura)
 	if aura != null and state == 2 and actor.is_inside_tree():
 		if not actor.has_meta("four_star_aura_v2_transform") and bool(actor.get_meta("prep_model_centered", false)):
 			# Prep units have no Foot/HeadAnchor; 0.32 matches the rendered prep model
@@ -81,7 +82,6 @@ func _sync_four_star_actor(actor: Node3D, cell: Dictionary) -> void:
 			FOUR_STAR_AURA.fit_to_actor(aura, actor, 0.32, 0.20)
 			actor.set_meta("four_star_aura_v2_transform", aura.transform)
 		if actor.has_meta("four_star_aura_v2_transform"):
-			aura.transform = actor.get_meta("four_star_aura_v2_transform")
 			aura.attach_rim(actor)
 
 
