@@ -171,6 +171,12 @@ func _check_barrier_precision() -> void:
 
 func _check_plate_ownership() -> void:
 	var ui := PrepUI.new()
+	# Normal UI construction owns these eager panels; this focused fixture
+	# keeps the screen detached, so give them a parent for deterministic cleanup.
+	for property_name in ["_shop", "_synergy", "_stats", "_treasure", "_board_hud"]:
+		var panel := ui.get(property_name) as Node
+		if panel != null and panel.get_parent() == null:
+			ui.add_child(panel)
 	for path in [PrepUI.START_PLATE_PATH, PrepUI.ROUND_PLATE_PATH]:
 		var first: StyleBoxTexture = ui._scaled_slice(path, 0.14, 150, 120)
 		var second: StyleBoxTexture = ui._scaled_slice(path, 0.14, 90, 80)

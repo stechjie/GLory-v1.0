@@ -428,13 +428,17 @@ const SHIELD_COLOR := Color("39bafa")
 const SHIELD_DRAIN_SEC := 0.12
 
 static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0.0) -> void:
-	var maximum := maxf(1.0, float(fighter.get("max_hp", 1)))
-	var health := clampf(float(fighter.get("hp", 0)), 0.0, maximum)
+	var real_maximum := maxf(1.0, float(fighter.get("max_hp", 1)))
+	# Clone bars use their body's display scale, but gameplay HP stays clamped
+	# to the clone's real maximum and execute markers retain that real scale.
+	var maximum := maxf(real_maximum, float(fighter.get("hp_bar_max", 0)))
+	var health := clampf(float(fighter.get("hp", 0)), 0.0, real_maximum)
 	var shield_value := maxf(0.0, float(fighter.get("shield", 0))) if health > 0.0 else 0.0
 	# Replays render several times between simulation ticks. A settled bar
 	# only needs new geometry when a value changes. A seek (delta 0) always snaps.
 	if delta > 0.0 and hp.get_meta(&"health_geometry_settled", false) \
 			and hp.get_meta(&"last_health") == health and hp.get_meta(&"last_max_health") == maximum \
+			and hp.get_meta(&"last_real_max_health", -1.0) == real_maximum \
 			and hp.get_meta(&"shield_target") == shield_value:
 		return
 	var hp_ratio := health / maximum
@@ -454,6 +458,7 @@ static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0
 	hp.set_meta("shield_target", shield_value)
 	hp.set_meta("last_health", health)
 	hp.set_meta("last_max_health", maximum)
+	hp.set_meta(&"last_real_max_health", real_maximum)
 	# Missing HP remains empty only when HP + shield does not fill the original
 	# capacity. A full-health unit with any shield has no artificial black tail.
 	var capacity := maxf(maximum, health + shown_shield)
@@ -467,7 +472,9 @@ static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0
 		background.size.x = HP_FILL_WIDTH + 6.0
 		# BattleVfx's execute marker uses this same HP scale, including the small
 		# minimum visible blue segment. The gameplay threshold is untouched.
-		background.set_meta("hp_max_width", health_width / hp_ratio if hp_ratio > 0.0 else HP_FILL_WIDTH)
+		# 斩杀线按**真实**最大生命算（分身的 hp_bar_max 只是把血条画短，不改斩杀阈值）。
+		var real_ratio := health / real_maximum
+		background.set_meta("hp_max_width", health_width / real_ratio if hp_ratio > 0.0 and real_ratio > 0.0 else HP_FILL_WIDTH)
 	var shield := hp.get_meta("shield_fill") as ColorRect if hp.has_meta("shield_fill") else null
 	if is_instance_valid(shield):
 		shield.position = hp.position + Vector2(health_width, 0.0)
