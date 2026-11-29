@@ -251,7 +251,7 @@ func _case_wiring() -> void:
 	_h.expect(menu.contains("_add_hit(NEWS_POS, NEWS_SIZE, _emit_announcements"),
 		"news_entry_still_coming_soon", "主菜单「公告 / 活动」那块图点了还是「敬请期待」")
 	var main := FileAccess.get_file_as_string("res://scenes/main/Main.gd")
-	_h.expect(main.contains("_menu.announcements_requested.connect(_show_announcements_screen)"),
+	_h.expect(main.contains("_menu.announcements_requested.connect(_show_announcements_from_menu)"),
 		"announcement_screen_not_wired", "Main 没有接主菜单的公告入口")
 	_h.expect(main.contains("\tAnnouncementService.reset()"), "announcements_not_reset_on_logout",
 		"登出时没有清公告状态 —— 上一个账号的横条会留给下一个人")

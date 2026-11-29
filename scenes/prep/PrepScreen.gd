@@ -15,6 +15,8 @@ const BattleSim = preload("res://scripts/battle/BattleSimulator.gd")
 # 只为拿它的 static 资源缓存（BattleRenderer.gd 没有 class_name）。战斗资源在这里
 # 就绪之后，BattleScreen 那边 _scene_for_model_path 直接命中缓存、不再同步读盘。
 const BattleRendererScript = preload("res://scenes/battle/BattleRenderer.gd")
+const BackgroundCatalog := preload("res://scripts/assets/BattleBackgroundCatalog.gd")
+const BackgroundLoader := preload("res://scripts/assets/FrameResourceLoader.gd")
 const PrepRenderWarmup = preload("res://scripts/assets/BattleRenderWarmup.gd")
 # 9.17 第二批：BGM 走常驻的 MusicService。
 const MusicService := preload("res://ui/services/MusicService.gd")
@@ -46,6 +48,9 @@ var _battle_scene_handoff := false
 var _battle_thread_requested := false
 var _battle_thread_path := ""
 var _loaded_battle_scene: PackedScene
+var _background_loader: BackgroundLoader
+var _background_match_key := ""
+var _background_round := 0
 var _battle_action_request_id := ""
 var _battle_loading_overlay: BattleLoadingOverlayScript
 var _battle_loading_modal_id := ""
@@ -182,6 +187,8 @@ func _ready() -> void:
 		add_child(countdown)
 	# Start disk/script loading while the player deploys pieces, not on Ready.
 	_prefetch_battle_scene.call_deferred()
+	if OS.has_feature("ios"): # platform-ok: validated iOS texture upload and handoff.
+		_start_battle_background_prefetch.call_deferred()
 	_warm_deployed_effects.call_deferred()
 	_battle_ui_ready = true
 	_recover_early_team_round_start.call_deferred()
@@ -244,6 +251,7 @@ func _setup_fps_overlay() -> void:
 	SafeArea.track(_fps_label)
 
 func _exit_tree() -> void:
+	_cancel_battle_background_prefetch()
 	if PlayerProfile.prep_skin_changed.is_connected(reapply_prep_skin):
 		PlayerProfile.prep_skin_changed.disconnect(reapply_prep_skin)
 	if NetworkService.session_changed.is_connected(_on_network_session_changed):
@@ -568,6 +576,7 @@ func _emit_battle_request_once() -> void:
 	_set_battle_stage("enter_battle", tr("battle_load_enter"), "", 1.0)
 	if _battle_loading_overlay != null and is_instance_valid(_battle_loading_overlay):
 		_battle_loading_overlay.set_entering(tr("battle_load_enter"))
+	_handoff_battle_background()
 	_battle_scene_handoff = true
 	AsyncActionController.succeed(request_id)
 	_close_battle_loading_overlay()
@@ -603,6 +612,46 @@ func _queue_preparation_assets(replay: Dictionary) -> void:
 # (see Main._on_network_match_state_received).
 func is_committing_to_battle() -> bool:
 	return _battle_launch_emitted or _battle_transition_running
+
+func _battle_background_match_key() -> String:
+	return BackgroundCatalog.match_key_for(NetworkService.team_room_id, NetworkService.spectate_room_id, GameState.run_nonce)
+
+func _start_battle_background_prefetch() -> void:
+	if not _can_background_prepare() or _battle_transition_running or _background_loader != null:
+		return
+	if (not GameState.team_mode or GameState.tutorial_mode or spectator_view
+			or not NetworkService.team_active or NetworkService.spectate_room_id > 0):
+		return
+	_background_round = GameState.round_index
+	_background_match_key = _battle_background_match_key()
+	var kind := RoundService.schedule_kind_for_round(_background_round)
+	var path := BackgroundCatalog.path_for(kind, _background_round, GameState.FINAL_ROUND, _background_match_key)
+	_background_loader = BackgroundLoader.new()
+	_load_battle_background(_background_loader, get_tree(), path)
+
+# A screen may exit while the one threaded read is in progress. This coroutine
+# owns the loader independently until it drains the request, including after cancel().
+static func _load_battle_background(loader: BackgroundLoader, tree: SceneTree, path: String) -> void:
+	await loader.load_paths(tree, [path])
+
+func _cancel_battle_background_prefetch() -> void:
+	if _background_loader != null:
+		_background_loader.cancel()
+		_background_loader = null
+
+func _handoff_battle_background() -> void:
+	if _background_loader == null:
+		return
+	if (NetworkService.team_active and NetworkService.spectate_room_id <= 0
+			and GameState.round_index == _background_round and _battle_background_match_key() == _background_match_key):
+		var kind := str(NetworkService.team_replay.get("kind", "team"))
+		if kind == "team" or kind.is_empty():
+			kind = RoundService.schedule_kind_for_round(_background_round)
+		var path := BackgroundCatalog.path_for(kind, _background_round, GameState.FINAL_ROUND, _background_match_key)
+		var texture := _background_loader.resources.get(path) as Texture2D
+		if texture != null:
+			BattleAssetService.retain_ready_resource(path, texture, BattleAssetService.OWNER_BATTLE)
+	_cancel_battle_background_prefetch()
 
 func _prefetch_battle_scene() -> void:
 	_start_battle_thread_load()
@@ -946,6 +995,7 @@ func _on_async_action_state_changed(
 
 
 func _recover_battle_prepare(show_failure: bool, state: String, snapshot: Dictionary) -> void:
+	_cancel_battle_background_prefetch()
 	GameState.clear_pending_battle_package()
 	BattleAssetService.release_owner(BattleAssetService.OWNER_BATTLE)
 	_loaded_battle_scene = null

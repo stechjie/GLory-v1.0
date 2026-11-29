@@ -56,4 +56,24 @@ func _ready() -> void:
 		"斩杀线的满血宽度应等于分身真实满血的宽度")
 	Renderer._sync_health_segments(hp, {"hp": clone_hp, "max_hp": clone_hp, "shield": 0})
 	h.expect(is_equal_approx(hp.scale.x, 1.0), "plain_unit_full", "不带 hp_bar_max 的棋子满血仍画满")
+	# A settled display bar can keep the same width while its real maximum
+	# changes. Its execute-marker scale must still refresh on a positive delta.
+	var cached_clone := {"hp": clone_hp, "max_hp": clone_hp, "hp_bar_max": body_max, "shield": 0}
+	Renderer._sync_health_segments(hp, cached_clone)
+	Renderer._sync_health_segments(hp, cached_clone, 1.0 / 60.0)
+	h.expect(is_equal_approx(hp.scale.x, float(clone_hp) / body_max),
+		"settled_clone_repeat", "Stable clone cache must retain the body's display scale")
+	cached_clone.max_hp = clone_hp * 2
+	Renderer._sync_health_segments(hp, cached_clone, 1.0 / 60.0)
+	h.expect(is_equal_approx(hp.scale.x, float(clone_hp) / body_max)
+		and is_equal_approx(float(bg.get_meta("hp_max_width", 0.0)), full_width * float(clone_hp * 2) / body_max),
+		"settled_real_max_changed", "Real max changes must update execute scale even when visible HP is unchanged")
+	cached_clone.hp_bar_max = body_max * 2
+	Renderer._sync_health_segments(hp, cached_clone, 1.0 / 60.0)
+	h.expect(is_equal_approx(hp.scale.x, float(clone_hp) / (body_max * 2)),
+		"settled_display_max_changed", "Display max changes must invalidate settled geometry")
+	cached_clone.hp = clone_hp * 3
+	Renderer._sync_health_segments(hp, cached_clone, 1.0 / 60.0)
+	h.expect(is_equal_approx(hp.scale.x, float(clone_hp * 2) / (body_max * 2)),
+		"clone_real_hp_clamp", "Display capacity must never raise the clone's real HP clamp")
 	h.finish(get_tree())

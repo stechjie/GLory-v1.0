@@ -1353,7 +1353,7 @@ func _show_menu() -> void:
 	_menu.profile_requested.connect(_show_profile_screen)
 	_menu.friends_requested.connect(_show_friends_screen)
 	_menu.chat_requested.connect(_show_chat_screen)
-	_menu.announcements_requested.connect(_show_announcements_screen)
+	_menu.announcements_requested.connect(_show_announcements_from_menu)
 	_menu.shop_requested.connect(_show_shop_screen)
 	_menu.bag_requested.connect(_show_bag_screen)
 	_menu.mail_requested.connect(_show_mail_screen)
@@ -1613,12 +1613,31 @@ func _show_pet_screen_races(race: String) -> void:
 		screen.show_races(race)
 
 
-# 备战页点「去获取」：直接打开皮肤活动。
+# 备战页点「去获取」：直接打开皮肤活动。冰雪 = 七日登录（「新闻 / 活动」的活动页签），
+# 其余 = 商城对应的祈愿页。返回都回备战页的棋盘皮肤页签（从哪来回哪去，2026-11-29 用户定）。
 func _show_skin_acquisition(skin_id: String) -> void:
+	if skin_id == "prep_skin_ice":
+		_show_announcements_screen(0, "events", _show_pet_screen_skins)
+		return
 	_show_shop_screen()
 	var screen := _newest_screen_with("open_skin_acquisition")
 	if screen != null:
 		screen.open_skin_acquisition(skin_id)
+
+
+func _show_pet_screen_skins() -> void:
+	_show_pet_screen()
+	var screen := _newest_screen_with("show_skins")
+	if screen != null:
+		screen.show_skins()
+
+
+# 商城外观页「去活动」回来：落回外观页签。
+func _show_shop_appearance() -> void:
+	_show_shop_screen()
+	var screen := _newest_screen_with("open_category")
+	if screen != null:
+		screen.open_category("prep_skin")
 
 
 # 未解锁的种族从备战页直接打开对应棋子页。
@@ -1677,6 +1696,9 @@ func _show_shop_screen() -> void:
 		wish.set("skin_id", skin_id)
 		wish.draw_finished.connect(screen._reload)
 		screen.add_child(wish))
+	# 外观页冰雪棋盘「去活动」：七日登录在「新闻 / 活动」的活动页签，返回回商城外观页。
+	screen.events_requested.connect(func() -> void:
+		_show_announcements_screen(0, "events", _show_shop_appearance))
 	_page_back_route = _show_menu
 	add_child(screen)
 
@@ -2382,17 +2404,26 @@ const ANNOUNCEMENT_POPUP_PRIORITY := 20
 const ANNOUNCEMENT_POPUP_SCRIPT := "res://scenes/menu/AnnouncementPopup.gd"
 
 
-func _show_announcements_screen(focus_id: int = 0) -> void:
+# tab：落在「新闻」还是「活动」页签（AnnouncementScreen.TAB_*；指定了某条公告一定是新闻）。
+# back：返回去哪（商城 / 备战页跳过来的回原页；默认回主菜单）。
+func _show_announcements_screen(focus_id: int = 0, tab: String = "news", back: Callable = Callable()) -> void:
+	var route := back if back.is_valid() else _show_menu
 	_clear()
 	var screen = _instantiate_screen("res://scenes/menu/AnnouncementScreen.tscn")
 	if screen == null:
-		_show_menu()
+		route.call()
 		return
-	screen.configure(focus_id)
-	screen.back_requested.connect(_show_menu)
+	screen.configure(focus_id, tab)
+	screen.back_requested.connect(route)
 	screen.navigate_requested.connect(_on_announcement_navigate)
-	_page_back_route = _show_menu
+	_page_back_route = route
 	add_child(screen)
+
+
+# 主菜单「新闻 / 活动」：今天七日登录还有奖励没领，就直接落在活动页签（红点也是它点亮的）。
+func _show_announcements_from_menu() -> void:
+	var claimable := _menu != null and is_instance_valid(_menu) and bool(_menu.call("events_claimable"))
+	_show_announcements_screen(0, "events" if claimable else "news")
 
 
 # 正文里 [url=glory://…] 的跳转。与 AnnouncementText.ROUTES 一一对应（tools/announcement_check 钉着）。

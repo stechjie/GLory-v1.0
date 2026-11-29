@@ -957,6 +957,13 @@ func _prompt_race_shop(race: String) -> void:
 				unit_shop_requested.emit(race),
 	})
 
+# 从活动页（冰雪棋盘的七日登录）返回：切回棋盘皮肤页签。
+func show_skins() -> void:
+	if PlayerProfile.needs_starter_pick:
+		return
+	_switch_tab(Tab.SKINS)
+
+
 # 从商城「去备战」进来：切到种族页、看那一族。
 func show_races(race: String = "") -> void:
 	if PlayerProfile.needs_starter_pick:

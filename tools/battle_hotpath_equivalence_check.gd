@@ -71,6 +71,8 @@ class LegacyVfx:
 				var chant_value: Variant = f.get("statuses", {})
 				var chant_status: Variant = (chant_value as Dictionary).get("skill_chant", {}) if typeof(chant_value) == TYPE_DICTIONARY else {}
 				u["skill_chant_sec"] = float((chant_status as Dictionary).get("remaining", 0.0)) if typeof(chant_status) == TYPE_DICTIONARY else 0.0
+				# Shared schema field already on main (7c68164); unrelated to hotpath changes.
+				u["guard_aura"] = typeof(chant_value) == TYPE_DICTIONARY and ((chant_value as Dictionary).has("defense_flat_up") or (chant_value as Dictionary).has("mres_flat_up"))
 				u["skill_id"] = str(f.get("def", {}).get("skill_id", ""))
 				# 种族只用于挑表现（赤律族的 unit_id 没有 god_/dark_ 这类前缀）。
 				u["race"] = str(f.get("def", {}).get("race", ""))
@@ -276,6 +278,7 @@ func _check_snapshot_lifecycle() -> void:
 	fighter.hp = 52
 	fighter.statuses.skill_chant.remaining = 0.0
 	fighter.def.race = "crimson"
+	fighter.statuses["defense_flat_up"] = {"remaining": 3.0}
 	_actor.position += Vector3(1, 0.2, -0.4)
 	(_actor.get_node("HeadAnchor") as Node3D).position += Vector3(0.1, 0.3, 0.2)
 	_compare_snapshot("animated_and_changed_fields")

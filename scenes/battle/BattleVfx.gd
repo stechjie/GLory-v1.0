@@ -396,12 +396,17 @@ func _collect_vfx_units(state_snapshot: Dictionary) -> Dictionary:
 	var result: Dictionary = _vfx_snap_b if _vfx_snap_use_b else _vfx_snap_a
 	_vfx_snap_use_b = not _vfx_snap_use_b
 	_vfx_seen_ids.clear()
+	var released := _visual_lane_releases()
+	# Recompute once per snapshot so camera/stage transforms are never retained.
+	var world_to_vfx := Transform3D.IDENTITY
+	if is_instance_valid(_battle_3d_vfx_root):
+		world_to_vfx = _battle_3d_vfx_root.global_transform.affine_inverse()
 	for side in ["player", "enemy"]:
 		for f in state_snapshot.get(side, []):
 			if typeof(f) != TYPE_DICTIONARY:
 				continue
 			var id := _visual_id(f)
-			var sim_pos := _visual_sim_pos_for_fighter(f)
+			var sim_pos := _visual_sim_pos_for_id(f, id, released)
 			var base_pos := _sim_to_arena(sim_pos)
 			var unit_node := _unit_node_for_id(id)
 			var model_node: Node3D = _unit_actor_registry.get_actor(id)
@@ -428,10 +433,7 @@ func _collect_vfx_units(state_snapshot: Dictionary) -> Dictionary:
 			u["cast_pos"] = _unit_anchor_global_position(unit_node, "CastAnchor", base_pos)
 			u["hit_pos"] = _unit_anchor_global_position(unit_node, "HitAnchor", base_pos)
 			u["head_pos"] = _unit_anchor_global_position(unit_node, "HeadAnchor", base_pos)
-			u["world_foot"] = _unit_vfx_position_from_actor(model_node, "FootAnchor", sim_pos, 0.08)
-			u["world_cast"] = _unit_vfx_position_from_actor(model_node, "CastAnchor", sim_pos, 0.82)
-			u["world_hit"] = _unit_vfx_position_from_actor(model_node, "HitAnchor", sim_pos, 0.72)
-			u["world_head"] = _unit_vfx_position_from_actor(model_node, "HeadAnchor", sim_pos, 1.45)
+			_write_snapshot_world_anchors(u, model_node, sim_pos, world_to_vfx)
 			u["model_node"] = model_node
 			u["team"] = str(f.get("team", ""))
 			u["owner_slot"] = int(f.get("owner_slot", -1))
@@ -483,6 +485,31 @@ func _collect_vfx_units(state_snapshot: Dictionary) -> Dictionary:
 			if not _vfx_seen_ids.has(id):
 				result.erase(id)
 	return result
+
+func _write_snapshot_world_anchors(snapshot: Dictionary, actor: Node3D, sim_pos: Vector2,
+		world_to_vfx: Transform3D) -> void:
+	if actor == null:
+		# Dead or not-yet-spawned units share one simulator-to-world projection.
+		var pos := _sim_to_world_pos(sim_pos)
+		snapshot["world_foot"] = Vector3(pos.x, 0.08, pos.z)
+		snapshot["world_cast"] = Vector3(pos.x, 0.82, pos.z)
+		snapshot["world_hit"] = Vector3(pos.x, 0.72, pos.z)
+		snapshot["world_head"] = Vector3(pos.x, 1.45, pos.z)
+		return
+	var origin := world_to_vfx * actor.global_position
+	snapshot["world_foot"] = _snapshot_world_anchor(actor, "FootAnchor", world_to_vfx, origin, 0.08)
+	snapshot["world_cast"] = _snapshot_world_anchor(actor, "CastAnchor", world_to_vfx, origin, 0.82)
+	snapshot["world_hit"] = _snapshot_world_anchor(actor, "HitAnchor", world_to_vfx, origin, 0.72)
+	snapshot["world_head"] = _snapshot_world_anchor(actor, "HeadAnchor", world_to_vfx, origin, 1.45)
+
+
+func _snapshot_world_anchor(actor: Node3D, name: NodePath, world_to_vfx: Transform3D,
+		origin: Vector3, height: float) -> Vector3:
+	var anchor := actor.get_node_or_null(name) as Node3D
+	if anchor != null:
+		return world_to_vfx * anchor.global_position
+	return origin + Vector3.UP * height
+
 
 func _unit_vfx_position(id: String, anchor_name: String, sim_pos: Vector2, fallback_y: float) -> Vector3:
 	return _unit_vfx_position_from_actor(_unit_actor_registry.get_actor(id), anchor_name, sim_pos, fallback_y)

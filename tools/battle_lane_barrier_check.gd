@@ -93,7 +93,7 @@ func run() -> void:
 	wall.fit_between(Vector3(2, 0, 4), Vector3(2, 0, -4))
 	h.expect(is_equal_approx(wall.barrier_length, 8.0) and wall.position.is_equal_approx(Vector3(2, 0, 0)), "reverse_view", "Other-side view must keep the span")
 
-	var source := FileAccess.get_file_as_string("res://scenes/battle/BattleArena.gd")
+	var source := FileAccess.get_file_as_string("res://scenes/battle/BattleArena.gd").replace(String.chr(13), "")
 	h.expect(source.contains("_battle_3d_world.add_child(barrier)"), "world_depth", "Barrier must use production 3D depth")
 	h.expect(source.contains("min_half.fit_between(p_top, p_mid)") and source.contains("max_half.fit_between(p_mid, p_bot)"), "real_endpoints", "Production must supply both halves' world endpoints")
 	h.expect(source.contains("var split_y := clampf(SIM_H * 0.5, visual_min.y, visual_max.y)" + String.chr(10) + "\tfor i in BATTLE_3V3_BOUNDS.size():"), "split_at_half_line", "Halves must meet on the same half line as the board shading")

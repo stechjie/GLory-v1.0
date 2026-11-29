@@ -35,10 +35,13 @@ var _hind_wing: Dictionary = {}
 var _time := 0.0
 var _butterflies: Array[Dictionary] = []
 var _motes: Array[Dictionary] = []
+var _disk_mesh: ArrayMesh
 var _rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
+	if OS.has_feature("ios"):
+		_disk_mesh = _make_disk_mesh()
 	name = "PrepLawnFx"
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -121,15 +124,15 @@ func _draw_rune() -> void:
 	# 背后的青色柔光：几圈半透明圆叠出来，跟着脉动
 	for i in 7:
 		var t := float(i) / 7.0
-		draw_circle(c, r * (1.6 - t * 1.1), Color(RUNE_COLOR, (0.04 + t * 0.045) * (0.6 + pulse * 0.8)))
+		_draw_disk(c, r * (1.6 - t * 1.1), Color(RUNE_COLOR, (0.04 + t * 0.045) * (0.6 + pulse * 0.8)))
 	# 从符文里升起的光点：往上飘、左右轻摆、先亮后淡
 	for m in _motes:
 		var life := float(m.life)
 		var p := c + Vector2(float(m.dx) * span.x + sin(life * 6.0 + float(m.dx) * 9.0) * span.x * 0.25,
 			span.y * 0.3 - life * span.y * 1.9)
 		var a := sin(life * PI)
-		draw_circle(p, float(m.size) * 2.6, Color(RUNE_COLOR, 0.28 * a))
-		draw_circle(p, float(m.size), Color(0.85, 1.0, 1.0, 0.85 * a))
+		_draw_disk(p, float(m.size) * 2.6, Color(RUNE_COLOR, 0.28 * a))
+		_draw_disk(p, float(m.size), Color(0.85, 1.0, 1.0, 0.85 * a))
 
 
 # 11.12：每只蝴蝶有自己常待的一块（不会全挤在一起），偶尔飞去萝卜那边转一圈再回来。
@@ -273,7 +276,7 @@ func _draw_butterfly(b: Dictionary) -> void:
 	var ang := lerpf(0.9, 1.4, wave) if resting else lerpf(-0.25, 1.35, wave)
 	for i in 4:
 		var k := float(i) / 4.0
-		draw_circle(pos, s * (1.8 - k * 1.1), Color(GLOW_GOLD, (0.03 + k * 0.03) * vis))
+		_draw_disk(pos, s * (1.8 - k * 1.1), Color(GLOW_GOLD, (0.03 + k * 0.03) * vis))
 	var wings: Array = []
 	for sd in [-1.0, 1.0]:
 		var w_dir: Vector3 = side * sd * cos(ang) + up * sin(ang)
@@ -390,6 +393,34 @@ func _draw_trail(b: Dictionary, s: float) -> void:
 	# 尾巴上零星几颗小光点
 	for i in range(0, trail.size(), 6):
 		var k2 := 1.0 - float(trail[i].age) / TRAIL_SECONDS
-		draw_circle(_uv_to_px(trail[i].p) + Vector2(sin(float(i) * 2.3) * 3.0, cos(float(i) * 1.7) * 3.0), 1.4 + k2, Color(WING_LIGHT, 0.7 * k2))
+		_draw_disk(_uv_to_px(trail[i].p) + Vector2(sin(float(i) * 2.3) * 3.0, cos(float(i) * 1.7) * 3.0), 1.4 + k2, Color(WING_LIGHT, 0.7 * k2))
 
 
+# 与 CanvasItem.draw_circle 保持相同的 64 段三角扇和单精度角步长。
+static func _make_disk_mesh() -> ArrayMesh:
+	const SEGMENTS := 64
+	var points := PackedVector2Array()
+	var indices := PackedInt32Array()
+	var step := PackedFloat32Array([TAU / SEGMENTS])[0]
+	for i in SEGMENTS + 1:
+		points.append(Vector2.from_angle(i * step))
+	points.append(Vector2.ZERO)
+	for i in SEGMENTS:
+		indices.append(SEGMENTS + 1)
+		indices.append(i)
+		indices.append(i + 1)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var disk := ArrayMesh.new()
+	disk.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return disk
+
+
+func _draw_disk(center: Vector2, radius: float, color: Color) -> void:
+	if _disk_mesh == null:
+		draw_circle(center, radius, color)
+		return
+	var transform := Transform2D(Vector2(radius, 0), Vector2(0, radius), center)
+	draw_mesh(_disk_mesh, null, transform, color)

@@ -51,10 +51,15 @@ var column: MeshInstance3D
 var particles: Array[GPUParticles3D] = []
 var rim_material: ShaderMaterial
 var rim_meshes: Array[MeshInstance3D] = []
+var _rim_actor: Node3D
+var _rim_tree: SceneTree
+var _rim_candidates: Array[MeshInstance3D] = []
+var _rim_candidates_dirty := true
 
 # ---------------------------------------------------------------- public API
 
-static func sync(actor: Node3D, state: int, affinity: String, height := 1.0, battle := false) -> Node3D:
+static func sync(actor: Node3D, state: int, affinity: String, height := 1.0, battle := false,
+		fitted_transform: Variant = null, show_aura := true) -> Node3D:
 	var aura := actor.get_node_or_null(NODE_NAME) as Node3D
 	if aura == null and state > 0 and affinity in ELEMENTS:
 		aura = load(SCRIPT_PATH).new()
@@ -62,7 +67,7 @@ static func sync(actor: Node3D, state: int, affinity: String, height := 1.0, bat
 		actor.add_child(aura)
 	if aura != null:
 		if state > 0:
-			aura.configure(affinity, height, battle)
+			aura.configure(affinity, height, battle, fitted_transform, show_aura)
 		else:
 			aura.deactivate()
 	return aura
@@ -92,45 +97,107 @@ static func fit_to_actor(aura: Node3D, actor: Node3D, fallback_world_height := 0
 	if aura.has_method("attach_rim"):
 		aura.call("attach_rim", actor)
 
-func configure(affinity: String, world_height := 1.0, battle := false) -> void:
+func configure(affinity: String, world_height := 1.0, battle := false,
+		fitted_transform: Variant = null, show_aura := true) -> void:
 	if affinity not in ELEMENTS:
 		deactivate()
 		return
 	var rebuild := not configured or element != affinity or in_battle != battle
 	element = affinity
 	in_battle = battle
-	scale = Vector3.ONE * maxf(0.25, world_height)
-	visible = true
+	if in_battle and _rim_tree != null:
+		_disconnect_rim_tree()
+		_rim_candidates_dirty = true
+	# Prep already knows its fitted transform and upgrade-hold visibility. Apply
+	# those final values directly instead of scale=1/show, then restore/hide at
+	# every poll. Other callers retain the height-based public API.
+	if fitted_transform is Transform3D:
+		if transform != fitted_transform:
+			transform = fitted_transform
+	else:
+		var desired_scale := Vector3.ONE * maxf(0.25, world_height)
+		if scale != desired_scale:
+			scale = desired_scale
+	if visible != show_aura:
+		visible = show_aura
 	if rebuild:
 		_build()
 		configured = true
 	for p in particles:
-		p.emitting = true
+		if not p.emitting:
+			p.emitting = true
 	# Everything animates on the GPU (TIME in shaders, GPU particles),
 	# so no per-frame script work is needed.
-	set_process(false)
+	if is_processing():
+		set_process(false)
 
 func deactivate() -> void:
-	visible = false
-	set_process(false)
+	if visible:
+		visible = false
+	if is_processing():
+		set_process(false)
 	for p in particles:
-		p.emitting = false
+		if p.emitting:
+			p.emitting = false
 	_clear_rim()
+	_disconnect_rim_tree()
+	_rim_candidates_dirty = true
 
 func attach_rim(actor: Node3D) -> void:
-	_clear_rim()
-	if rim_material == null:
+	# Reconcile ownership on every poll, including visibility/model changes.
+	# Reuse our existing overlays on every client instead of clearing and
+	# restoring the same materials. Foreign overlays are never overwritten.
+	var selected: Array[MeshInstance3D] = []
+	if rim_material != null:
+		for mesh in _rim_candidates_for(actor):
+			if not is_instance_valid(mesh) or is_ancestor_of(mesh) or not mesh.is_visible_in_tree():
+				continue
+			var overlay := mesh.material_overlay
+			var owns_overlay := overlay == rim_material and rim_meshes.has(mesh)
+			if overlay != null and not owns_overlay:
+				continue
+			if mesh.name in ["ContactShadow3D", "GroundShadow3D", "TeamGlow3D"]:
+				continue
+			if not owns_overlay:
+				mesh.material_overlay = rim_material
+			selected.append(mesh)
+			if selected.size() >= 8:
+				break
+	if selected == rim_meshes:
 		return
-	for node in actor.find_children("*", "MeshInstance3D", true, false):
-		var mesh := node as MeshInstance3D
-		if is_ancestor_of(mesh) or not mesh.is_visible_in_tree() or mesh.material_overlay != null:
-			continue
-		if mesh.name in ["ContactShadow3D", "GroundShadow3D", "TeamGlow3D"]:
-			continue
-		mesh.material_overlay = rim_material
-		rim_meshes.append(mesh)
-		if rim_meshes.size() >= 8:
-			break
+	for mesh in rim_meshes:
+		if is_instance_valid(mesh) and mesh.material_overlay == rim_material and not selected.has(mesh):
+			mesh.material_overlay = null
+	rim_meshes = selected
+
+
+func _rim_candidates_for(actor: Node3D) -> Array[MeshInstance3D]:
+	var tree: SceneTree = actor.get_tree() if actor.is_inside_tree() and not in_battle else null
+	if _rim_actor != actor or _rim_tree != tree:
+		_disconnect_rim_tree()
+		_rim_actor = actor
+		_rim_tree = tree
+		if _rim_tree != null:
+			_rim_tree.tree_changed.connect(_mark_rim_candidates_dirty)
+		_rim_candidates_dirty = true
+	# Battle only attaches during setup: avoid a permanent listener for its VFX
+	# tree churn. Detached actors also need discovery on every call.
+	# In-tree changes anywhere invalidate conservatively: nested async model
+	# insertion/removal/reparenting cannot leave this cache stale. Visibility and
+	# foreign overlay ownership are deliberately checked on every attach_rim.
+	if _rim_candidates_dirty or tree == null:
+		_rim_candidates.assign(actor.find_children("*", "MeshInstance3D", true, false))
+		_rim_candidates_dirty = false
+	return _rim_candidates
+
+func _mark_rim_candidates_dirty() -> void:
+	_rim_candidates_dirty = true
+
+func _disconnect_rim_tree() -> void:
+	if is_instance_valid(_rim_tree) and _rim_tree.tree_changed.is_connected(_mark_rim_candidates_dirty):
+		_rim_tree.tree_changed.disconnect(_mark_rim_candidates_dirty)
+	_rim_tree = null
+
 
 func set_footprint(radius: float) -> void:
 	radius = clampf(radius, 0.15, 1.2)
@@ -174,6 +241,10 @@ func play_upgrade() -> void:
 
 func _exit_tree() -> void:
 	_clear_rim()
+	_disconnect_rim_tree()
+	_rim_actor = null
+	_rim_candidates.clear()
+	_rim_candidates_dirty = true
 
 func _clear_rim() -> void:
 	for mesh in rim_meshes:

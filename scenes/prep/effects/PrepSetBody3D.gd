@@ -73,13 +73,39 @@ var _coin_acc := 0.0
 var _coin_tier := -1
 var _rng := RandomNumberGenerator.new()
 
+# These materials are private to this effect. Submit unchanged values only once;
+# shader TIME, emblem sway and coin simulation keep their original frame cadence.
+var _overlay_enabled := true
+var _uniform_cache_valid := false
+var _last_fade := 0.0
+var _last_strength := 0.0
+var _last_center := Vector3.ZERO
+var _last_world_height := 0.0
+var _last_emblem_fade := 0.0
+var _last_coin_fade := 0.0
+var _height_basis := Basis.IDENTITY
+var _height_source := 0.0
+var _world_height := 0.0
+
+# Emblem offset depends on camera direction and the parent's basis, not time.
+var _emblem_snap_valid := false
+var _emblem_camera_direction := Vector3.ZERO
+var _emblem_parent_basis := Basis.IDENTITY
+var _emblem_camera_parent := false
+var _emblem_height := 0.0
+var _emblem_category := ""
+
 
 func setup(follow: Node3D, strength: float, height: float) -> void:
 	name = "PrepSetBody_" + category
 	_follow = follow
 	_strength = strength
 	_height = height
+	_uniform_cache_valid = false
+	_emblem_snap_valid = false
+	_last_coin_fade = 0.0
 	var style: Dictionary = STYLES.get(category, STYLES["attack"])
+	_overlay_enabled = bool(style.get("overlay", true))
 	_overlay = ShaderMaterial.new()
 	_overlay.shader = OVERLAY_SHADER
 	# 和四星轮廓光同一档（备战地面 / 待命区透明层在 0~7）
@@ -186,7 +212,9 @@ func _spawn_coin(burst: bool) -> void:
 func _update_coins(delta: float, fade: float) -> void:
 	if _coin_mm == null:
 		return
-	_coin_mat.set_shader_parameter("fade", fade)
+	if fade != _last_coin_fade:
+		_coin_mat.set_shader_parameter("fade", fade)
+		_last_coin_fade = fade
 	var tier := coin_tier()
 	if _coin_tier >= 0 and tier > _coin_tier and not _stopping:
 		for i in COIN_LEVELUP_BURST:
@@ -313,37 +341,74 @@ func _process(delta: float) -> void:
 		if _age - _stop_age >= FADE_OUT_SEC:
 			queue_free()
 			return
-	var world_h := _height * _follow.get_parent_node_3d().global_transform.basis.get_scale().y if _follow.get_parent_node_3d() != null else _height
-	_overlay.set_shader_parameter("fade", fade)
-	_overlay.set_shader_parameter("strength", _strength)
-	_overlay.set_shader_parameter("center_world", _follow.global_position)
-	_overlay.set_shader_parameter("height_world", world_h)
-	if _vortex_mat != null:
-		_vortex_mat.set_shader_parameter("fade", fade)
+	if not _uniform_cache_valid or _last_fade != fade:
+		if _overlay_enabled:
+			_overlay.set_shader_parameter("fade", fade)
+		if _vortex_mat != null:
+			_vortex_mat.set_shader_parameter("fade", fade)
+		_last_fade = fade
+	# Money and element styles never attach the body overlay. Keep their visible
+	# coins/vortex updating, without submitting parameters to an unused material.
+	if _overlay_enabled:
+		var follow_parent := _follow.get_parent_node_3d()
+		var follow_basis := follow_parent.global_transform.basis if follow_parent != null else Basis.IDENTITY
+		if not _uniform_cache_valid or _height_source != _height or _height_basis != follow_basis:
+			_height_basis = follow_basis
+			_height_source = _height
+			_world_height = _height * follow_basis.get_scale().y if follow_parent != null else _height
+		var center := _follow.global_position
+		if not _uniform_cache_valid or _last_strength != _strength:
+			_overlay.set_shader_parameter("strength", _strength)
+			_last_strength = _strength
+		if not _uniform_cache_valid or _last_center != center:
+			_overlay.set_shader_parameter("center_world", center)
+			_last_center = center
+		if not _uniform_cache_valid or _last_world_height != _world_height:
+			_overlay.set_shader_parameter("height_world", _world_height)
+			_last_world_height = _world_height
 	_update_coins(delta, fade)
 	if _emblem_mat != null:
 		# 虚影：斧缓慢摆动（两组正弦叠加，不是匀速摆）；进场时和贴身光一起淡入
-		_emblem_mat.set_shader_parameter("fade", fade * _strength)
+		var emblem_fade := fade * _strength
+		if not _uniform_cache_valid or _last_emblem_fade != emblem_fade:
+			_emblem_mat.set_shader_parameter("fade", emblem_fade)
+			_last_emblem_fade = emblem_fade
 		_emblem_mat.set_shader_parameter("sway", 0.10 * sin(_age * 1.3) + 0.04 * sin(_age * 2.9 + 1.0))
+	_uniform_cache_valid = true
 
 
 # 跟着棋子走；虚影放在头顶偏后（往离相机远的方向挪一点），棋子挡住它的下半截
 func _snap() -> void:
 	if _follow == null or not is_instance_valid(_follow):
 		return
-	position = _follow.position
+	var follow_position := _follow.position
+	if position != follow_position:
+		position = follow_position
 	if _emblem == null:
 		return
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	var parent := get_parent_node_3d()
+	var camera_parent := cam != null and parent != null
+	var camera_direction := -cam.global_transform.basis.z if camera_parent else Vector3.ZERO
+	var parent_basis := parent.global_transform.basis if camera_parent else Basis.IDENTITY
+	if _emblem_snap_valid and _emblem_camera_parent == camera_parent and _emblem_camera_direction == camera_direction and _emblem_parent_basis == parent_basis and _emblem_height == _height and _emblem_category == category:
+		return
+	_emblem_snap_valid = true
+	_emblem_camera_parent = camera_parent
+	_emblem_camera_direction = camera_direction
+	_emblem_parent_basis = parent_basis
+	_emblem_height = _height
+	_emblem_category = category
 	# 斧头放低、往后：棋子挡住斧柄下半截，像背着斧（长剑第一版插在头顶上方，看着像根棍子）
 	# 光柱的面片底边要贴在脚下：中心抬半个柱高
 	var up := _height * (0.62 if category == "attack" else (1.25 if category == "element" else 0.80))
 	var back := Vector3.ZERO
-	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
-	var parent := get_parent_node_3d()
-	if cam != null and parent != null:
-		var away_world := -cam.global_transform.basis.z           # 相机看过去的方向 = 离相机越来越远
+	if camera_parent:
+		var away_world := camera_direction                      # 相机看过去的方向 = 离相机越来越远
 		away_world.y = 0.0
 		if away_world.length() > 0.001:
-			var away_local := (parent.global_transform.basis.inverse() * away_world.normalized()).normalized()
+			var away_local := (parent_basis.inverse() * away_world.normalized()).normalized()
 			back = away_local * _height * (0.70 if category == "attack" else (0.12 if category == "element" else 0.45))
-	_emblem.position = Vector3(0.0, up, 0.0) + back
+	var emblem_position := Vector3(0.0, up, 0.0) + back
+	if _emblem.position != emblem_position:
+		_emblem.position = emblem_position

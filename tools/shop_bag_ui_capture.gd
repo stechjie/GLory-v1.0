@@ -31,7 +31,6 @@ func _ready() -> void:
 	await _capture_shop_frames()
 	await _capture_shop_diamonds()
 	await _capture_pet_draw()
-	await _capture_shop_event()
 	await _capture_shop_appearance()
 	await _capture_bag_trials()
 	await _capture_bag_empty_tab()
@@ -47,7 +46,9 @@ func _capture_shop() -> void:
 	shop.set("_loading", false)
 	shop.set("_diamond", 500)
 	shop.set("_coin", 1250)
-	shop.set("_owned", {"pet_mushroom": true})
+	# 2026-11-29：宠物页列出全部六只 —— 蘑菇（金币，使用中）、老虎（召唤得的，可使用）、
+	# 猫 / 兔子（金币可买）、松鼠 / 猴子（「去召唤」）。
+	shop.set("_owned", {"pet_mushroom": true, "pet_tiger": true})
 	shop.set("_items", [
 		{"id": "shop_pet_mushroom", "kind": "pet", "grants": "pet_mushroom",
 			"currency": "coin", "price": 500, "name": "蘑菇", "name_en": "Mushroom"},
@@ -107,15 +108,14 @@ func _capture_pet_draw() -> void:
 	_clear_screen()
 
 
-func _capture_shop_event() -> void:
-	var shop := _fixture_shop_special("seven_day")
-	_show(shop)
-	await _settle_and_shot("shop_seven_day_1280")
-	_clear_screen()
+# 七日登录 2026-11-29 搬去「新闻 / 活动」页的活动页签，截图在 tools/announcement_ui_capture.gd。
 
-
+# 外观页：四张棋盘皮肤（默认使用中、樱花已拥有、夜荧光「去祈愿」、冰雪「去活动」）+ 右边祈愿入口。
 func _capture_shop_appearance() -> void:
 	var shop := _fixture_shop_special("prep_skin")
+	shop.set("_owned", {"prep_skin_sakura": true})
+	shop.set("_wish_states", {"prep_skin_sakura": {"shards": 10, "draws": 7, "owned": true},
+		"prep_skin_nightwisp": {"shards": 3, "draws": 4, "owned": false}})
 	_show(shop)
 	await _settle_and_shot("shop_appearance_1280")
 	_clear_screen()
@@ -134,17 +134,7 @@ func _fixture_shop_special(category: String) -> Control:
 		"currency": "coin", "price": 500, "name": "猫", "name_en": "Cat"},
 		{"id": "shop_pet_rabbit", "kind": "pet", "grants": "pet_rabbit",
 		"currency": "coin", "price": 500, "name": "兔子", "name_en": "Rabbit"}])
-	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(
-		"res://data/seven_day_login.json"))
-	var rewards: Array = (raw as Dictionary).get("rewards", [])
-	# 10.01：claimed_days 必须写成 **float**。真实链路是
-	# AccountManager.fetch_seven_day_login() -> JSON.parse_string()，Godot 把 JSON
-	# 数字一律解析成 float；而 Godot 4 的 `int in Array` 是类型严格比较，恒为 false。
-	# 原来这里写 [1, 2, 3]（int）正好绕开了那个 bug —— 截图永远是「正确」的，
-	# 于是没人发现线上领过的天数一直显示「未解锁」。夹具要跟线上同型。
-	shop.set("_login_state", {"current_day": 4, "claimed_days": [1.0, 2.0, 3.0],
-		"claimable_today": true, "completed": false, "ice_skin_progress": 3,
-		"rewards": rewards})
+	# 七日登录的夹具（claimed_days 必须是 float 那条）跟着面板搬去了 tools/announcement_ui_capture.gd。
 	return shop
 
 

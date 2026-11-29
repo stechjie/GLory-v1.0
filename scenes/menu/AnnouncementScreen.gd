@@ -2,8 +2,12 @@ extends Control
 
 # 公告界面（docs/公告系统设计.md）。入口：主菜单右侧「公告 / 活动」、登录弹窗的「查看详情」。
 #
-# 左边列表、右边详情。显示到哪条就标记哪条看过（红点灭）。
-# 数据只从 AnnouncementService 拿；打开时强制刷新一次，到了就重画。
+# 2026-11-29：顶上两个页签「新闻 | 活动」。
+#   - 新闻 = 公告（左边列表、右边详情）。显示到哪条就标记哪条看过（红点灭）——
+#     只在新闻页签亮着时才算看过：直接落在活动页签时，底下藏着的那条公告不能被偷偷标成已读。
+#   - 活动 = 能领奖 / 能操作的活动（左边活动列表、右边活动内容）。现在只有七日登录（SevenDayLoginPanel，
+#     从商城搬过来的）。【活动】类的文字公告仍在新闻页签。
+# 公告数据只从 AnnouncementService 拿；打开时强制刷新一次，到了就重画。
 #
 # 正文当 BBCode 显示，但先过 AnnouncementText.sanitize_bbcode 的白名单。
 # 链接只许 [url=glory://prep] 这种游戏内页面，点了发 navigate_requested，由 Main 跳。
@@ -25,8 +29,23 @@ const IMAGE_ASPECT := 2.0
 const LIST_WIDTH := 420.0
 const ROW_HEIGHT := 66.0
 const TouchScrollContainer := preload("res://ui/components/TouchScrollContainer.gd")
+const SevenDayPanel := preload("res://scenes/menu/SevenDayLoginPanel.gd")
+
+const TAB_NEWS := "news"
+const TAB_EVENTS := "events"
+# 活动列表比公告列表窄：右边的七日登录要一排放下七张奖励卡（SevenDayLoginPanel.REWARD_CARD_SIZE）。
+# 手机 20:9 是 1600 逻辑宽：右栏 1600 - 48 - 360 - 16 - 136 = 1040，七张卡要 944。
+const EVENT_LIST_WIDTH := 360.0
+const EVENT_SEVEN_DAY := "seven_day"
 
 var _selected_id := 0
+var _tab := TAB_NEWS
+var _tab_buttons: Dictionary = {}   # 页签 id -> Button
+var _tab_dots: Dictionary = {}      # 页签 id -> 红点 Label
+var _news_body: Control
+var _events_body: Control
+var _event_rows: Dictionary = {}    # 活动 id -> {"button": Button, "dot": Label}
+var _seven_day: SevenDayPanel
 var _shown_sha := ""
 var _image_serial := 0
 
@@ -43,9 +62,29 @@ var _separator: Control
 var _rows_animated := false   # 列表行只在第一次出现时依次弹入，点选重画时不再弹
 
 
-# 在 add_child 之前调：打开时定位到哪一条（0 = 第一条）。
-func configure(focus_id: int) -> void:
+# 在 add_child 之前调：打开时定位到哪一条（0 = 第一条）、落在哪个页签。
+# 指定了某条公告（登录弹窗「查看详情」）就一定是新闻页签。
+func configure(focus_id: int, tab := TAB_NEWS) -> void:
 	_selected_id = focus_id
+	_tab = TAB_EVENTS if tab == TAB_EVENTS and focus_id == 0 else TAB_NEWS
+
+
+func current_tab() -> String:
+	return _tab
+
+
+func select_tab(tab: String) -> void:
+	if tab != TAB_NEWS and tab != TAB_EVENTS:
+		return
+	if tab == _tab:
+		_apply_tab()
+		return
+	_tab = tab
+	_apply_tab()
+	UiJuice.pop_in(_body_panels(), 0.0, 0.05, 0.94)
+	# 切回新闻：重画一次，让当前那条公告这时才算看过（红点灭）。
+	if tab == TAB_NEWS:
+		_render.call_deferred()
 
 
 func _ready() -> void:
@@ -93,11 +132,15 @@ func _build() -> void:
 	margin.add_child(root)
 	var header := _header()
 	root.add_child(header)
+	var tabs := _tab_bar()
+	root.add_child(tabs)
 
 	var body := HBoxContainer.new()
+	body.name = "NewsBody"
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", Tokens.GAP_M)
 	root.add_child(body)
+	_news_body = body
 
 	var list_panel := PanelContainer.new()
 	list_panel.custom_minimum_size = Vector2(LIST_WIDTH, 0)
@@ -172,27 +215,146 @@ func _build() -> void:
 	_detail_box.add_child(_separator)
 	_detail_box.add_child(_body_label)
 
-	# 打开时：标题先落下，两块面板依次弹出
-	UiJuice.pop_in([header, list_panel, detail_panel], 0.0, 0.07, 0.9)
+	_events_body = _build_events_body()
+	root.add_child(_events_body)
+	_apply_tab()
+
+	# 打开时：标题先落下，页签和当前页签的两块面板依次弹出。藏着的那一页不排进来 ——
+	# 排在后面会多等两格延迟，切过去时面板还是透明的；切页签时由 select_tab 再弹一次。
+	UiJuice.pop_in([header, tabs] + _body_panels(), 0.0, 0.07, 0.9)
+
+
+func _body_panels() -> Array:
+	var body := _events_body if _tab == TAB_EVENTS else _news_body
+	return body.get_children() if body != null else []
+
+
+# 「新闻 | 活动」两个卷轴页签，各带一个红点（新闻：有没看过的公告；活动：今天有奖励能领）。
+func _tab_bar() -> Control:
+	var row := HBoxContainer.new()
+	row.name = "Tabs"
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", Tokens.GAP_S)
+	for entry in [
+		{"id": TAB_NEWS, "zh": "新闻", "en": "News"},
+		{"id": TAB_EVENTS, "zh": "活动", "en": "Events"},
+	]:
+		var tab_id := str(entry.id)
+		var button: Button = ACTION_BUTTON.instantiate()
+		button.name = "Tab_%s" % tab_id
+		button.text = _t(str(entry.zh), str(entry.en))
+		Kit.style_tab(button, 48.0, 20)
+		button.pressed.connect(func() -> void: select_tab(tab_id))
+		row.add_child(button)
+		_tab_buttons[tab_id] = button
+		var dot := Label.new()
+		dot.name = "TabDot"
+		dot.text = "●"
+		dot.add_theme_color_override("font_color", Tokens.UNREAD_DOT)
+		dot.add_theme_font_size_override("font_size", Tokens.FONT_BODY)
+		dot.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		dot.position = Vector2(-34, 2)
+		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dot.visible = false
+		button.add_child(dot)
+		_tab_dots[tab_id] = dot
+	return row
+
+
+# 活动页签：左边活动列表，右边活动内容。以后加活动：列表加一行、右边按 id 换内容。
+func _build_events_body() -> Control:
+	var body := HBoxContainer.new()
+	body.name = "EventsBody"
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", Tokens.GAP_M)
+
+	var list_panel := PanelContainer.new()
+	list_panel.custom_minimum_size = Vector2(EVENT_LIST_WIDTH, 0)
+	list_panel.add_theme_stylebox_override("panel", Kit.box("panel", Vector4(56, 58, 56, 56)))
+	body.add_child(list_panel)
+	var list_scroll := TouchScrollContainer.new()
+	list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	list_panel.add_child(list_scroll)
+	var list := VBoxContainer.new()
+	list.name = "EventList"
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", Tokens.GAP_S)
+	list_scroll.add_child(list)
+	list.add_child(_event_row(EVENT_SEVEN_DAY, _t("七日登录 · 冰雪", "Seven days · Frost")))
+
+	var detail_panel := PanelContainer.new()
+	detail_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	detail_panel.add_theme_stylebox_override("panel", Kit.box("panel", Vector4(68, 56, 68, 56)))
+	body.add_child(detail_panel)
+	var detail_scroll := TouchScrollContainer.new()
+	detail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	detail_panel.add_child(detail_scroll)
+	# 七日登录面板自己拉状态。建页时就挂上（哪怕停在新闻页签）：活动页签的红点要靠它。
+	_seven_day = SevenDayPanel.new()
+	_seven_day.name = "SevenDayLogin"
+	if has_meta("ui_capture_fixture_seven_day"):
+		_seven_day.set_meta("ui_capture_fixture", get_meta("ui_capture_fixture_seven_day"))
+	_seven_day.state_changed.connect(func(_state: Dictionary) -> void: _refresh_dots())
+	detail_scroll.add_child(_seven_day)
+	return body
+
+
+func _event_row(event_id: String, text: String) -> Control:
+	var button: Button = ACTION_BUTTON.instantiate()
+	button.name = "Event_%s" % event_id
+	button.toggle_mode = true
+	# 现在只有一个活动，永远是选中的那一行
+	button.button_pressed = true
+	button.custom_minimum_size = Vector2(0, ROW_HEIGHT)
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.clip_text = true
+	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	button.mouse_filter = Control.MOUSE_FILTER_PASS
+	button.text = text
+	Kit.style_list_row(button, Tokens.FONT_BODY)
+	button.pressed.connect(func() -> void: button.set_pressed_no_signal(true))
+	var dot := Label.new()
+	dot.name = "UnreadDot"
+	dot.text = "●"
+	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dot.add_theme_color_override("font_color", Tokens.UNREAD_DOT)
+	dot.add_theme_font_size_override("font_size", 16)
+	dot.visible = false
+	button.add_child(dot)
+	dot.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+	dot.position.x -= 34.0
+	_event_rows[event_id] = {"button": button, "dot": dot}
+	return button
+
+
+func _apply_tab() -> void:
+	if _news_body == null or _events_body == null:
+		return
+	_news_body.visible = _tab == TAB_NEWS
+	_events_body.visible = _tab == TAB_EVENTS
+	for tab_id in _tab_buttons:
+		(_tab_buttons[tab_id] as Button).set_pressed_no_signal(str(tab_id) == _tab)
+	_refresh_dots()
+
+
+func _refresh_dots() -> void:
+	if _tab_dots.is_empty():
+		return
+	var claimable := _seven_day != null and _seven_day.claimable()
+	(_tab_dots[TAB_NEWS] as Label).visible = AnnouncementService.any_unread()
+	(_tab_dots[TAB_EVENTS] as Label).visible = claimable
+	if _event_rows.has(EVENT_SEVEN_DAY):
+		((_event_rows[EVENT_SEVEN_DAY] as Dictionary).dot as Label).visible = claimable
 
 
 func _header() -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", Tokens.GAP_M)
 
+	# 2026-11-29：去掉顶上的「新闻 / 活动」标题缎带，只留返回按钮（下面的页签已经说明了是哪一页）。
 	var back := Kit.back_button(func() -> void: back_requested.emit())
 	row.add_child(back)
-
-	var title_slot := CenterContainer.new()
-	title_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_slot.add_child(Kit.title_banner(_t("新闻 / 活动", "News / Events"), 76.0, 28))
-	row.add_child(title_slot)
-
-	# 与返回按钮等宽的占位，让标题真正居中。
-	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(back.custom_minimum_size.x, 0)
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(spacer)
 	return row
 
 
@@ -234,6 +396,7 @@ func _render() -> void:
 		_rows_animated = true
 		UiJuice.pop_in(rows, 0.18, 0.05, 0.92)
 	_render_detail()
+	_refresh_dots()
 
 
 func _list_row(item: Dictionary) -> Control:
@@ -289,7 +452,9 @@ func _render_detail() -> void:
 	_body_label.text = Text.sanitize_bbcode(Text.pick_text(item, "body", english))
 	_show_image(item.get("image", null))
 	# 显示出来就算看过。mark_seen 没变化时不发 changed，所以不会来回重画。
-	AnnouncementService.mark_seen(item)
+	# 停在活动页签时这条公告是藏着的，不算看过（切回新闻页签时 select_tab 会再重画一次）。
+	if _tab == TAB_NEWS:
+		AnnouncementService.mark_seen(item)
 
 
 func _show_image(image: Variant) -> void:

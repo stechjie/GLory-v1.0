@@ -45,8 +45,11 @@ func _check_arena_wiring() -> void:
 	var source := FileAccess.get_file_as_string("res://scenes/battle/BattleArena.gd")
 	if not _h.expect(not source.is_empty(), "arena_unreadable", "读不到 BattleArena.gd"):
 		return
-	var final_stmt := "wall.scale = Vector2(maxf(0.1, p_left.distance_to(p_right) / 1024.0), FinalLaneLightWall2D.SCREEN_HEIGHT_SCALE)"
-	_h.expect(source.contains(final_stmt),
+	var final_scale := "Vector2(maxf(0.1, p_left.distance_to(p_right) / 1024.0), FinalLaneLightWall2D.SCREEN_HEIGHT_SCALE)"
+	var direct_assignment := source.contains("wall.scale = " + final_scale)
+	var unchanged_guard := source.contains("var wall_scale := " + final_scale) \
+		and source.contains("if wall.scale != wall_scale:") and source.contains("wall.scale = wall_scale")
+	_h.expect(direct_assignment or unchanged_guard,
 		"final_wall_scale_not_wired",
 		"BattleArena 没有同时保留完整横向宽度并使用决赛光墙高度常量")
 	# Guard the accepted regular-ward contract against collateral edits.
