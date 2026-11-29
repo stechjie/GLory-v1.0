@@ -25,6 +25,12 @@
 
 资源扫描使用 `./tools/sync_res.sh --dry-run`；它会访问 Drive 并保存扫描清单，但不覆盖资源。当前源为共享目录 `1xjn5Hpa4AzSS8v7hgECEZstHb3dG6m11` 下的 `glory`（`19WnebPCTVXxxjY6pfJjsrAVyVJ0P9mXl`），默认只同步 `assets/`。同步入口是云端到 `res` 的下载工具，不会自动反向上传；打包时再按已有版本规则合并项目与 `res`。
 
+### 局域网同事下载资源
+
+同事沿用 [局域网资源目录](http://192.168.31.8:8765/res/assets/)。共享主机每 5 分钟检查 GitHub 主干和最近一次成功同步的 Drive 清单。首次发布和两边同时修改同一路径时，已跟踪的资源以主干为准。之后若主干上的图片未变，而美术更新了同一个 Drive 文件，主机完成 `./tools/sync_res.sh` 后也能分发新版。重新上传的该路径 Git 历史旧图不会被当成新图。仅在 Drive 管理的资源也随成功同步进入下一次共享刷新。清单以外的缓存残留不会发布。
+
+发布前按 Drive 记录的 SHA-256 核对内容，遇到本地编辑冲突时使用已验证的云端副本。发布器在新目录备齐全部文件后一次切换；下载或校验失败时继续提供上一版。共享主机可在外层工作区运行 `.glory-tools/venv/bin/python tools/glory_lan.py --refresh` 立即检查，定时任务安装入口是 `tools/macos/install_lan_refresh.py`。Caddy 的 `/res/assets/` 静态根目录指向外层工作区的 `.glory-sync/lan-public/current/assets/`。
+
 ### Drive 固定目录约定（2026-10-06 确认）
 
 - 唯一正式美术资源入口为 [glory/assets](https://drive.google.com/drive/folders/1ksYudI6xNjNemvWaBOw50zKLIWcAYXqu)。美术资源新增、更新及交付均放在此目录对应子目录中；界面图片放在 `assets/ui/`。
