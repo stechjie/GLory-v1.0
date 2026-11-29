@@ -17,11 +17,22 @@ extends Control
 # 3. **「不在目录里 = 免费」。** 拥有列表里没有某个内容**不代表**玩家没有它 ——
 #    现有 20 张头像都不在归属表里却人人可用。这一页只显示服务端目录里的东西，
 #    所以这里不会踩到；但别把这页的判断逻辑抄去做「有没有资格用」。
+#
+# ## 2026-11-29 改版
+#
+# - 宠物页左边列出**全部**宠物：金币宠物照旧直接买；召唤池里的（松鼠 / 老虎 / 猴子）不是商品，
+#   卡片只有「去召唤」，打开 PetDrawDialog。🔴 别把召唤宠物写进 data/shop.json —— 那边是
+#   「不在目录里 = 免费」，加进去要么变成能直接买，要么归属判断全乱。
+# - 外观页 = 全部棋盘皮肤（左）+ 皮肤祈愿入口（右），跟宠物页同一个左右结构。没有的皮肤：
+#   祈愿皮肤「去祈愿」，冰雪「去活动」（events_requested，Main 打开「新闻 / 活动」的活动页签）。
+# - 七日登录搬去「新闻 / 活动」页的活动页签（SevenDayLoginPanel.gd），商城里已经没有了。
 
 signal back_requested
 signal diamond_store_requested
 signal pet_draw_requested
 signal wish_requested(skin_id: String)
+# 外观页冰雪棋盘「去活动」：Main 打开「新闻 / 活动」并落在活动页签的七日登录。
+signal events_requested
 # 棋子页：集齐一族后点「去备战」。Main 打开备战页的种族页签并高亮这一族。
 signal prep_races_requested(race: String)
 
@@ -59,14 +70,12 @@ const SELECTED_TINT := Color(1.0, 0.93, 0.76)
 # 种族色：进度环、种族页标题。取各族背景 / logo 的主色。
 const RACE_COLORS := {"undead": Color("3fae96"), "crimson": Color("d8462c"), "dark": Color("8a52d0"),
 	"god": Color("e0b03a"), "human": Color("4f86c9")}
-const SHOP_HERO_TEX := preload("res://assets/ui/shop/shop_hero_bg.png")
-const ICE_FRAME_TEX := preload("res://assets/ui/shop/frame_7day_ice.png")
-const ICE_BOARD_TEX := preload("res://assets/skins/prep/prep_skin_ice/board.png")
-const ICE_REVEAL_SHADER := preload("res://assets/ui/shop/ice_reveal.gdshader")
 # 货币图标（从整条货币条里裁出来的）与千分位，主菜单 / 商城 / 邮件共用这一份。
 const Currency := preload("res://scripts/account/Currency.gd")
 const PetPreview := preload("res://scripts/pets/PetPreview.gd")
 const PetService := preload("res://scripts/pets/PetService.gd")
+# 召唤池名单只认召唤弹窗那一份（POOL_PETS，与服务端 backend/app/pet_draw.py 的 PET_IDS 对应）。
+const PetDraw := preload("res://scenes/menu/PetDrawDialog.gd")
 const AvatarCatalog := preload("res://scripts/account/AvatarCatalog.gd")
 const PrepSkin := preload("res://scenes/prep/PrepSkin.gd")
 # 11-20 种族体验卡：棋子页「还差 X 游戏币」下面那颗按钮打开购买弹窗。
@@ -115,8 +124,11 @@ const CATEGORY_AVATARS := "avatar"
 const CATEGORY_FRAMES := "frame"
 const CATEGORY_SKINS := "prep_skin"
 const CATEGORY_DIAMONDS := "diamonds"
-const CATEGORY_EVENT := "seven_day"
 const CATEGORY_UNITS := "unit"
+# 外观页里冰雪棋盘的获取途径是七日登录（活动页），不是祈愿
+const ICE_SKIN := "prep_skin_ice"
+# 宠物 / 外观页卡片上的「去召唤」「去祈愿」「去活动」不是商品：id 加这个前缀，跟服务端目录里的 id 永不撞
+const PSEUDO_ITEM_PREFIX := "acquire:"
 # 皮肤祈愿（docs/樱花祈愿.md）：钻石抽碎片，集满解锁那张棋盘皮肤。每张一个分类，页面只是入口横幅，
 # 抽在 SkinWishDialog（Main 打开，按 skin_id 换主题）。加新皮肤：这里加一行、WISH_BANNERS 加一段。
 const CATEGORY_SAKURA := "sakura_wish"
@@ -163,7 +175,6 @@ var _notice_bad := false
 var _active_category := CATEGORY_PETS
 var _selected_item_id := ""
 var _active_pet := ""
-var _login_state: Dictionary = {}
 var _wish_states: Dictionary = {}   # skin_id -> GET /v1/me/skins/<id>/draw 的 body；拉不到就没有这一项
 # 棋子页当前看的种族。空 = 第一个在卖的。
 var _unit_race := ""
@@ -184,14 +195,15 @@ var _category_buttons: Dictionary = {}
 var _catalog_shell: PanelContainer
 var _summon_panel_control: Control
 var _detail_panel_control: Control
+# 外观页右边的皮肤祈愿入口（每个祈愿一块：小横幅 + 碎片进度 + 进入祈愿）。内容随祈愿进度重画。
+var _wish_panel_control: Control
+var _wish_side: VBoxContainer
 var _catalog_scroll: ScrollContainer
 var _special_panel: PanelContainer
-	# 活动 / 外观页的纵向滚动容器。这一块的内容比一屏高（七日登录的 DAY 奖励条
-	# 整条掉到窗口外），没有它就只能看到上半截（10.01 反馈第 2 条 1）。
+	# 棋子 / 祈愿页的纵向滚动容器。这一块的内容可能比一屏高，没有它就只能看到上半截
+	# （10.01 反馈第 2 条 1，当时是七日登录的 DAY 奖励条掉到窗口外）。
 var _special_scroll: ScrollContainer
 var _special_content: VBoxContainer
-var _hero_panel: Control
-var _event_dot: Label
 # 整页背景与底色。棋子页把整页背景换成那一族的图（不是在面板里再叠一张），离开时换回商城图。
 var _page_bg: TextureRect
 var _dim: ColorRect
@@ -253,7 +265,6 @@ func _build() -> void:
 	margin.add_child(root)
 	var header := _header()
 	root.add_child(header)
-	_hero_panel = _hero()
 
 	_notice_label = Label.new()
 	_notice_label.name = "Notice"
@@ -284,6 +295,8 @@ func _build() -> void:
 	split.add_child(divider)
 	_summon_panel_control = _summon_panel()
 	split.add_child(_summon_panel_control)
+	_wish_panel_control = _wish_panel()
+	split.add_child(_wish_panel_control)
 	_detail_panel_control = _detail_panel()
 	split.add_child(_detail_panel_control)
 
@@ -292,9 +305,8 @@ func _build() -> void:
 	_special_panel.add_theme_stylebox_override("panel", Kit.box("panel", PANEL_PAD))
 	root.add_child(_special_panel)
 	# 10.01 反馈（第 2 条 1）：「商城界面显示不全，但无法操作下滑」。
-	# 活动页（七日登录 / 冰雪）与外观页的内容都比一屏高：标题 + 220 高的大图 +
-	# 150 高的 DAY 奖励条加起来约 430，而这一块拿到的可用高度没有那么多 ——
-	# 之前直接挂在 PanelContainer 上，超出的部分既看不到也滑不动。
+	# 当时的活动页（七日登录 / 冰雪，2026-11-29 已搬去「新闻 / 活动」）内容比一屏高，
+	# 之前直接挂在 PanelContainer 上，超出的部分既看不到也滑不动。棋子 / 祈愿页同理。
 	# 加一层纵向 ScrollContainer：横轴 DISABLED（让内容按容器宽度铺开，
 	# 不会横向晃），纵轴保持默认 AUTO（内容不高时不出滚动条，观感不变）。
 	# ScrollContainer 在纵轴 AUTO 下最小高度是 0，所以它不会把整页再顶出去。
@@ -323,59 +335,6 @@ func _motion_on() -> bool:
 	return Motion.enabled() and (not has_meta("ui_capture_fixture") or has_meta("ui_capture_motion"))
 
 
-func _hero() -> Control:
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size.y = 170
-	panel.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(10, 10, 10, 10)))
-	var canvas := Control.new()
-	canvas.clip_contents = true
-	panel.add_child(canvas)
-	var art := TextureRect.new()
-	art.texture = SHOP_HERO_TEX
-	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	canvas.add_child(art)
-	var shade := ColorRect.new()
-	shade.color = Color(0.025, 0.065, 0.065, 0.82)
-	shade.anchor_right = 0.56
-	shade.anchor_bottom = 1.0
-	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	canvas.add_child(shade)
-	var margin := MarginContainer.new()
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 28)
-	margin.add_theme_constant_override("margin_top", 12)
-	margin.add_theme_constant_override("margin_bottom", 12)
-	canvas.add_child(margin)
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 3)
-	margin.add_child(col)
-	var eyebrow := Label.new()
-	eyebrow.text = _t("GLORY · 珍藏", "GLORY · COLLECTION")
-	eyebrow.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
-	eyebrow.add_theme_color_override("font_color", SECTION_COLOR)
-	col.add_child(eyebrow)
-	var title := Label.new()
-	title.text = _t("每一份冒险，都值得珍藏", "Treasures for every adventure")
-	title.add_theme_font_size_override("font_size", Tokens.FONT_TITLE)
-	title.add_theme_color_override("font_color", Color.WHITE)
-	col.add_child(title)
-	var sub := Label.new()
-	sub.text = _t("收集伙伴 · 点亮冰雪之境", "Collect companions · reveal the frost realm")
-	sub.add_theme_font_size_override("font_size", Tokens.FONT_BODY)
-	sub.add_theme_color_override("font_color", Kit.INK_SOFT)
-	col.add_child(sub)
-	var action: Button = ACTION_BUTTON.instantiate()
-	action.text = _t("查看七日冰雪活动  →", "Explore the seven-day event  →")
-	action.custom_minimum_size = Vector2(230, 36)
-	action.theme_type_variation = Theming.VARIATION_PRIMARY
-	action.pressed.connect(func() -> void: _select_category(CATEGORY_EVENT))
-	col.add_child(action)
-	return panel
-
-
 func _category_bar() -> Control:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
@@ -390,25 +349,15 @@ func _category_bar() -> Control:
 		{"id": CATEGORY_UNITS, "zh": "棋子", "en": "Units"},
 		{"id": CATEGORY_FRAMES, "zh": "头像框", "en": "Avatar Frames"},
 		{"id": CATEGORY_SKINS, "zh": "外观", "en": "Appearance"},
-		{"id": CATEGORY_EVENT, "zh": "七日登录 · 冰雪", "en": "Seven days · Frost"},
 	]:
 		var category := str(entry.id)
 		var button: Button = ACTION_BUTTON.instantiate()
+		button.name = "Tab_%s" % category
 		button.text = _t(str(entry.zh), str(entry.en))
-		# 卷轴页签只能等比缩放：字多的那颗（七日登录 · 冰雪）字号小一点
-		Kit.style_tab(button, 48.0, 15 if category == CATEGORY_EVENT else 18)
+		Kit.style_tab(button, 48.0, 18)
 		button.pressed.connect(func() -> void: _select_category(category))
 		row.add_child(button)
 		_category_buttons[category] = button
-		if category == CATEGORY_EVENT:
-			_event_dot = Label.new()
-			_event_dot.text = "●"
-			_event_dot.add_theme_color_override("font_color", Tokens.UNREAD_DOT)
-			_event_dot.add_theme_font_size_override("font_size", Tokens.FONT_BODY)
-			_event_dot.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-			_event_dot.position = Vector2(-34, 2)
-			_event_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			button.add_child(_event_dot)
 	return panel
 
 
@@ -493,12 +442,14 @@ func _summon_panel() -> Control:
 	title.add_theme_color_override("font_color", Kit.INK)
 	col.add_child(title)
 	var portraits := HBoxContainer.new()
-	portraits.custom_minimum_size.y = 176
+	portraits.custom_minimum_size.y = 150
 	portraits.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	portraits.add_theme_constant_override("separation", Tokens.GAP_S)
+	portraits.alignment = BoxContainer.ALIGNMENT_CENTER
+	portraits.add_theme_constant_override("separation", 4)
 	col.add_child(portraits)
-	for pet_id in ["pet_squirrel", "pet_tiger"]:
-		portraits.add_child(_pet_skill_button(pet_id, Vector2(142, 176)))
+	# 奖池里的全部宠物（猴子以前漏画了）。顺序与召唤弹窗同一份。
+	for pet_id in _draw_pool():
+		portraits.add_child(_pet_skill_button(str(pet_id), Vector2(96, 150)))
 	var price := Label.new()
 	price.text = _t("75 钻石 / 次", "75 gems / draw")
 	price.add_theme_font_size_override("font_size", Tokens.FONT_BUTTON)
@@ -522,6 +473,107 @@ func _summon_panel() -> Control:
 	action.pressed.connect(func() -> void: pet_draw_requested.emit())
 	col.add_child(action)
 	return panel
+
+
+func _draw_pool() -> Array:
+	return PetDraw.POOL_PETS
+
+
+# 外观页右栏：每个祈愿一块（祭坛小横幅 + 碎片进度 + 进入祈愿）。点横幅或按钮都打开那张皮肤的祈愿弹窗。
+# 「樱花祈愿」「夜荧光」两个大页签还在（2026-11-29 用户定：先保留），这里只是第二个入口。
+func _wish_panel() -> Control:
+	var panel := PanelContainer.new()
+	panel.name = "WishSide"
+	panel.custom_minimum_size.x = 344
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", Kit.box("panel", PANEL_PAD))
+	var scroll := preload("res://ui/components/TouchScrollContainer.gd").new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	_wish_side = VBoxContainer.new()
+	_wish_side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wish_side.add_theme_constant_override("separation", Tokens.GAP_S)
+	scroll.add_child(_wish_side)
+	return panel
+
+
+func _render_wish_side() -> void:
+	_clear_children(_wish_side)
+	var eyebrow := Label.new()
+	eyebrow.text = _t("皮肤祈愿", "SKIN WISH")
+	eyebrow.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
+	eyebrow.add_theme_color_override("font_color", SECTION_COLOR)
+	_wish_side.add_child(eyebrow)
+	var title := Label.new()
+	title.text = _t("祈愿限定棋盘", "Wish for limited boards")
+	title.add_theme_font_size_override("font_size", Tokens.FONT_TITLE)
+	title.add_theme_color_override("font_color", Kit.INK)
+	_wish_side.add_child(title)
+	for skin_id in WISH_BANNERS:
+		if PrepSkin.has_skin(str(skin_id)):
+			_wish_side.add_child(_wish_entry(str(skin_id)))
+
+
+func _wish_entry(skin_id: String) -> Control:
+	var banner: Dictionary = WISH_BANNERS[skin_id]
+	var state: Dictionary = _wish_states.get(skin_id, {})
+	var owned := _owned.has(skin_id) or bool(state.get("owned", false))
+	var shards := int(state.get("shards", 0))
+	var card := PanelContainer.new()
+	card.name = "Wish_%s" % skin_id
+	card.add_theme_stylebox_override("panel", Kit.box("card", Vector4(14, 14, 14, 14)))
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	card.add_child(col)
+	var art_button: Button = ACTION_BUTTON.instantiate()
+	art_button.flat = true
+	art_button.clip_contents = true
+	art_button.custom_minimum_size = Vector2(0, 96)
+	# 组件默认不撑满：不写这一行横幅会缩成一条竖缝
+	art_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	art_button.accessibility_name = _pair(banner.title)
+	art_button.pressed.connect(func() -> void: wish_requested.emit(skin_id))
+	col.add_child(art_button)
+	var art := TextureRect.new()
+	art.texture = load(str(banner.bg)) as Texture2D if ResourceLoader.exists(str(banner.bg)) else null
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art_button.add_child(art)
+	var name_label := Label.new()
+	name_label.text = _pair(banner.title)
+	name_label.add_theme_font_size_override("font_size", Tokens.FONT_BUTTON)
+	name_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	name_label.offset_left = 12
+	name_label.offset_bottom = -6
+	name_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	Kit.on_backdrop(name_label)
+	art_button.add_child(name_label)
+	var progress := Label.new()
+	if owned:
+		progress.text = _t("%s · 已集齐", "%s · collected") % _pair(banner.name)
+	elif state.has("shards"):
+		progress.text = ("Shards %d / %d" % [shards, WISH_TARGET]) if _english() else (
+			"%s %d / %d" % [_pair(banner.shard), shards, WISH_TARGET])
+	else:
+		progress.text = "%s  — / %d" % [_pair(banner.shard), WISH_TARGET]
+	progress.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
+	progress.add_theme_color_override("font_color", Kit.INK)
+	col.add_child(progress)
+	var action: Button = ACTION_BUTTON.instantiate()
+	action.custom_minimum_size.y = Tokens.TOUCH_MIN
+	action.add_theme_font_size_override("font_size", 18)
+	if owned:
+		action.text = _t("已拥有 ✓", "Owned ✓")
+		action.disabled = true
+	else:
+		action.text = _t("进入祈愿  →", "Make a wish  →")
+		action.theme_type_variation = Theming.VARIATION_PRIMARY
+		action.pressed.connect(func() -> void: wish_requested.emit(skin_id))
+	col.add_child(action)
+	return card
 
 
 func _pet_skill_button(pet_id: String, portrait_size: Vector2) -> Button:
@@ -646,7 +698,6 @@ func _reload() -> void:
 	var wallet: Dictionary = await AccountManager.fetch_wallet()
 	var owned: Dictionary = await AccountManager.fetch_entitlements()
 	var pets: Dictionary = await AccountManager.fetch_pets()
-	var login: Dictionary = await AccountManager.fetch_seven_day_login()
 	var wish_results: Dictionary = {}
 	for wish_skin in WISH_CATEGORIES.values():
 		if PrepSkin.has_skin(str(wish_skin)):
@@ -693,8 +744,9 @@ func _reload() -> void:
 		_trials = TrialCard.trial_map((owned.get("body", {}) as Dictionary).get("trials", {}))
 	if int(pets.get("code", 0)) / 100 == 2:
 		_active_pet = str((pets.get("body", {}) as Dictionary).get("active", ""))
-	if int(login.get("code", 0)) / 100 == 2:
-		_login_state = login.get("body", {}) as Dictionary
+		# 宠物页要判断召唤宠物有没有：以宠物接口的 owned 为准再并一次（新手三选一那只也在里面）。
+		for pet_id in ((pets.get("body", {}) as Dictionary).get("owned", []) as Array):
+			_owned[str(pet_id)] = true
 	_render()
 
 
@@ -719,27 +771,30 @@ func _render() -> void:
 		category_button.visible = (_loading or str(category) == CATEGORY_PETS
 			or _category_has_items(str(category)))
 		_style_category_button(category_button, str(category) == _active_category)
-	_event_dot.visible = bool(_login_state.get("claimable_today", false))
 	_apply_page_background()
-	var special := _active_category in [CATEGORY_SKINS, CATEGORY_EVENT, CATEGORY_UNITS] or WISH_CATEGORIES.has(_active_category)
+	var special := _active_category == CATEGORY_UNITS or WISH_CATEGORIES.has(_active_category)
 	_catalog_shell.visible = not special
 	_special_panel.visible = special
 	if special:
 		_clear_children(_special_content)
-		if _active_category == CATEGORY_EVENT:
-			_render_event()
-		elif WISH_CATEGORIES.has(_active_category):
+		if WISH_CATEGORIES.has(_active_category):
 			_render_wish(str(WISH_CATEGORIES[_active_category]))
-		elif _active_category == CATEGORY_UNITS:
-			_render_units()
 		else:
-			_render_appearance()
+			_render_units()
 		_consume_entry(_special_content.get_children())
 		return
-	_catalog_title_label.text = (_t("珍藏头像框", "Collector frames")
-		if _active_category == CATEGORY_FRAMES else _t("金币宠物", "Coin companions"))
+	match _active_category:
+		CATEGORY_FRAMES:
+			_catalog_title_label.text = _t("珍藏头像框", "Collector frames")
+		CATEGORY_SKINS:
+			_catalog_title_label.text = _t("棋盘皮肤", "Board skins")
+		_:
+			_catalog_title_label.text = _t("全部宠物", "All companions")
 	_summon_panel_control.visible = _active_category == CATEGORY_PETS
+	_wish_panel_control.visible = _active_category == CATEGORY_SKINS
 	_detail_panel_control.visible = _active_category == CATEGORY_FRAMES
+	if _wish_panel_control.visible:
+		_render_wish_side()
 
 	_clear_children(_grid)
 	_clear_children(_detail)
@@ -750,7 +805,15 @@ func _render() -> void:
 		_catalog_count_label.text = ""
 		return
 	var visible_items := _visible_items()
-	_catalog_count_label.text = (_t("%d 件商品", "%d items") % visible_items.size())
+	if _active_category in [CATEGORY_PETS, CATEGORY_SKINS]:
+		# 宠物 / 皮肤页是收藏册（有的、能买的、要去抽的都在）：写收集进度，不写「几件商品」
+		var collected := 0
+		for raw in visible_items:
+			if _owned.has(str((raw as Dictionary).get("grants", ""))) or bool((raw as Dictionary).get("_always_owned", false)):
+				collected += 1
+		_catalog_count_label.text = _t("已收集 %d / %d", "Collected %d / %d") % [collected, visible_items.size()]
+	else:
+		_catalog_count_label.text = (_t("%d 件商品", "%d items") % visible_items.size())
 	if visible_items.is_empty():
 		_empty_label.text = _t("这个分类暂时没有商品", "No items in this category yet")
 		_empty_label.visible = true
@@ -767,6 +830,8 @@ func _render() -> void:
 	var entering: Array = _grid.get_children()
 	if _summon_panel_control.visible:
 		entering.append(_summon_panel_control)
+	if _wish_panel_control.visible:
+		entering.append(_wish_panel_control)
 	_consume_entry(entering)
 
 
@@ -827,52 +892,6 @@ func _render_diamonds() -> void:
 	button.custom_minimum_size = Vector2(280, Tokens.TOUCH_MIN)
 	button.pressed.connect(func() -> void: diamond_store_requested.emit())
 	col.add_child(button)
-
-
-func _render_appearance() -> void:
-	_section_title(_t("冰雪之境", "Frost realm"), _t(
-		"七日登录，逐步点亮冰雪棋盘。第七天领取后永久拥有。",
-		"Reveal the frost board over seven login days. Claim day seven to own it forever."))
-	var row := HBoxContainer.new()
-	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	row.add_theme_constant_override("separation", Tokens.GAP_L)
-	_special_content.add_child(row)
-	var art := TextureRect.new()
-	art.texture = ICE_BOARD_TEX
-	art.custom_minimum_size = Vector2(620, 270)
-	art.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	row.add_child(art)
-	var side_panel := PanelContainer.new()
-	side_panel.custom_minimum_size.x = 335
-	side_panel.add_theme_stylebox_override("panel", Kit.box("card"))
-	row.add_child(side_panel)
-	var side := VBoxContainer.new()
-	side.add_theme_constant_override("separation", Tokens.GAP_M)
-	side_panel.add_child(side)
-	var status := Label.new()
-	status.text = _t("已永久拥有", "Permanently owned") if _owned.has("prep_skin_ice") else _t(
-		"七日活动限定", "Seven-day event exclusive")
-	status.add_theme_font_size_override("font_size", Tokens.FONT_BUTTON)
-	status.add_theme_color_override("font_color", SECTION_COLOR)
-	side.add_child(status)
-	var desc := Label.new()
-	desc.text = _t("让备战棋盘化为冰封战场，河流与待命区也换上冰雪主题。",
-		"Transform your preparation board, river and bench into a frozen realm.")
-	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	desc.add_theme_color_override("font_color", Kit.INK_SOFT)
-	side.add_child(desc)
-	var action: Button = ACTION_BUTTON.instantiate()
-	action.text = _t("立即使用", "Equip now") if _owned.has("prep_skin_ice") else _t(
-		"查看七日登录", "View seven-day rewards")
-	action.theme_type_variation = Theming.VARIATION_PRIMARY
-	action.pressed.connect(func() -> void:
-		if _owned.has("prep_skin_ice"):
-			_equip_ice_skin()
-		else:
-			_select_category(CATEGORY_EVENT))
-	side.add_child(action)
 
 
 # 祈愿入口横幅：祭坛大图 + 浮动卷轴 + 碎片进度 + 一个按钮。抽本身在 SkinWishDialog（Main 打开）。
@@ -989,19 +1008,25 @@ func _render_wish(skin_id: String) -> void:
 		var in_use := PrepSkin.active_id == skin_id
 		action.text = _t("使用中", "In use") if in_use else _t("立即使用", "Equip now")
 		action.disabled = in_use
-		action.pressed.connect(_equip_wish_skin.bind(skin_id))
+		action.pressed.connect(_equip_skin.bind(skin_id))
 	else:
 		action.text = _t("进入祈愿  →", "Make a wish  →")
 		action.pressed.connect(func() -> void: wish_requested.emit(skin_id))
 	side.add_child(action)
 
 
-func _equip_wish_skin(skin_id: String) -> void:
+# 换棋盘皮肤只走这一条（PlayerProfile.set_prep_skin：存服务端、改 PrepSkin.active_id、发 prep_skin_changed）。
+# 祈愿页、外观页、活动页的七日登录都用它 —— 以前冰雪走的是另一条，换完备战页不会跟着刷新。
+func _equip_skin(skin_id: String) -> void:
+	if _busy:
+		return
+	_busy = true
 	var code: int = await PlayerProfile.set_prep_skin(skin_id)
+	_busy = false
 	if not is_inside_tree():
 		return
 	if code / 100 == 2:
-		_set_notice(_t("%s已使用", "%s equipped") % _pair(WISH_BANNERS[skin_id].name), false)
+		_set_notice(_t("%s已使用", "%s equipped") % PrepSkin.display_name(skin_id), false)
 	else:
 		_set_notice(_t("使用失败", "Could not equip"), true)
 	_render()
@@ -1012,212 +1037,11 @@ func _pair(pair: Variant) -> String:
 	return _t(str(a[0]), str(a[1]))
 
 
-func _render_event() -> void:
-	_section_title(_t("七日登录 · 冰雪觉醒", "Seven days · Frost awakening"), _t(
-		"每天主动领取一次，点亮一片冰雪。累计七天即可永久解锁。",
-		"Claim once per game day. Every claim reveals part of the frost board; day seven unlocks it."))
-	var current := Label.new()
-	current.text = _t("活动状态暂时无法加载", "Event status unavailable") if _login_state.is_empty() else (
-		_t("全部奖励已领取", "All rewards claimed") if bool(_login_state.get("completed", false)) else (
-		_t("今日可领取", "Ready to claim") if bool(_login_state.get("claimable_today", false)) else _t(
-			"明日继续点亮", "Return next game day")))
-	current.add_theme_font_size_override("font_size", Tokens.FONT_BUTTON)
-	current.add_theme_color_override("font_color", SECTION_COLOR)
-	_special_content.add_child(current)
-	var rewards: Array = _login_state.get("rewards", [])
-	if rewards.is_empty():
-		var fallback: Variant = JSON.parse_string(FileAccess.get_file_as_string(
-			"res://data/seven_day_login.json"))
-		if fallback is Dictionary:
-			rewards = (fallback as Dictionary).get("rewards", [])
-	var strip := HBoxContainer.new()
-	strip.add_theme_constant_override("separation", Tokens.GAP_S)
-	strip.custom_minimum_size.y = 148
-	_special_content.add_child(strip)
-	for raw in rewards:
-		strip.add_child(_reward_card(raw as Dictionary))
-
-	var progress := int(_login_state.get("ice_skin_progress", 0))
-	var top := HBoxContainer.new()
-	top.custom_minimum_size.y = 185
-	top.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	top.add_theme_constant_override("separation", Tokens.GAP_M)
-	_special_content.add_child(top)
-	var stage := Control.new()
-	stage.custom_minimum_size = Vector2(690, 185)
-	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	stage.clip_contents = true
-	top.add_child(stage)
-	var image := TextureRect.new()
-	image.texture = ICE_BOARD_TEX
-	image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	image.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var reveal := ShaderMaterial.new()
-	reveal.shader = ICE_REVEAL_SHADER
-	reveal.set_shader_parameter("progress", float(progress))
-	image.material = reveal
-	stage.add_child(image)
-	var badge := Kit.gold_badge(_t("冰雪点亮  %d / 7" % progress, "FROST REVEALED  %d / 7" % progress), 16)
-	badge.position = Vector2(16, 12)
-	stage.add_child(badge)
-	var side_panel := PanelContainer.new()
-	side_panel.custom_minimum_size.x = 325
-	side_panel.add_theme_stylebox_override("panel", Kit.box("card"))
-	top.add_child(side_panel)
-	var side := VBoxContainer.new()
-	side.add_theme_constant_override("separation", Tokens.GAP_S)
-	side_panel.add_child(side)
-	var frame := TextureRect.new()
-	frame.texture = ICE_FRAME_TEX
-	frame.custom_minimum_size = Vector2(86, 86)
-	frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	frame.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	side.add_child(frame)
-	var note := Label.new()
-	note.text = _t("第 6 天获得限定头像框；第 7 天自动解锁冰雪皮肤。",
-		"Day six grants the exclusive frame. Day seven unlocks the frost skin.")
-	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	note.add_theme_color_override("font_color", Kit.INK_SOFT)
-	side.add_child(note)
-	if _owned.has("prep_skin_ice"):
-		var equip: Button = ACTION_BUTTON.instantiate()
-		equip.text = _t("立即使用冰雪皮肤", "Equip frost skin")
-		equip.theme_type_variation = Theming.VARIATION_PRIMARY
-		equip.pressed.connect(_equip_ice_skin)
-		side.add_child(equip)
-
-
-func _reward_card(reward: Dictionary) -> Control:
-	var day := int(reward.get("day", 0))
-	# 10.01 反馈（第 2 条 2）：签到领取后仍显示「未解锁」。
-	# 根因是类型而不是数值 —— 服务端 claimed_days 是 JSON 数字数组，Godot 把
-	# JSON 数字一律解析成 float，而 Godot 4 里 `int in Array` 走的是**类型严格**
-	# 比较。已用探针实测：`2 in [1.0, 2.0, 3.0]` == false，而
-	# `[1.0, 2.0, 3.0][0] == 1` == true。所以逐项取整后再比，
-	# 不再依赖隐式数值提升。
-	var done := false
-	for raw_day in _login_state.get("claimed_days", []):
-		if int(raw_day) == day:
-			done = true
-			break
-	var ready := day == int(_login_state.get("current_day", 0)) and bool(
-		_login_state.get("claimable_today", false))
-	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(137, 148)
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	# 已领取卡片使用更轻的玻璃底色，待领取卡片保留金色描边。
-	# 已领取：压暗；今天能领：金色底；其余：羊皮纸
-	card.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(10, 17, 10, 14),
-		Color(0.78, 0.74, 0.68) if done else (Color(1.0, 0.86, 0.58) if ready else Color.WHITE)))
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 3)
-	card.add_child(col)
-	var title := Label.new()
-	title.text = _t("第 %d 天", "DAY %d") % day
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
-	title.add_theme_color_override("font_color", SECTION_COLOR)
-	col.add_child(title)
-	var icon := TextureRect.new()
-	icon.texture = ICE_FRAME_TEX if day == 6 else Currency.icon(
-		"coin" if str(reward.get("reward_type", "")) == "coin" else "diamond")
-	icon.custom_minimum_size = Vector2(48, 48)
-	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	col.add_child(icon)
-	var caption := Label.new()
-	caption.text = (_t("限定头像框", "Exclusive frame") if day == 6 else
-		_t("100 钻石 + 皮肤", "100 gems + skin") if day == 7 else
-		"%d %s" % [int(reward.get("amount", 0)), _t("金币", "coins") if
-		str(reward.get("reward_type", "")) == "coin" else _t("钻石", "diamonds")])
-	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	caption.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
-	caption.add_theme_color_override("font_color", Kit.INK)
-	col.add_child(caption)
-	var button: Button = ACTION_BUTTON.instantiate()
-	button.custom_minimum_size = Vector2(0, 44)
-	button.add_theme_font_size_override("font_size", 16)
-	button.text = _t("已领取 ✓", "Claimed ✓") if done else (
-		_t("领取", "Claim") if ready else _t("未解锁", "Locked"))
-	button.disabled = not ready
-	if ready:
-		button.theme_type_variation = Theming.VARIATION_PRIMARY
-		button.pressed.connect(_claim_seven_day)
-	col.add_child(button)
-	return card
-
-
-func _claim_seven_day() -> void:
-	if _busy:
-		return
-	_busy = true
-	var previous_progress := int(_login_state.get("ice_skin_progress", 0))
-	var result: Dictionary = await AccountManager.claim_seven_day_login()
-	_busy = false
-	if not is_inside_tree():
-		return
-	if int(result.get("code", 0)) / 100 != 2:
-		# A lost response may follow a successful commit. Read server state before
-		# showing failure so the card and balances cannot invite another claim.
-		var refreshed: Dictionary = await AccountManager.fetch_seven_day_login()
-		if int(refreshed.get("code", 0)) / 100 == 2:
-			_login_state = refreshed.get("body", {}) as Dictionary
-		var wallet_result: Dictionary = await AccountManager.fetch_wallet()
-		if int(wallet_result.get("code", 0)) / 100 == 2:
-			var wallet_body: Dictionary = wallet_result.get("body", {})
-			_coin = int(wallet_body.get("coin", _coin))
-			_diamond = int(wallet_body.get("diamond", _diamond))
-		if int(_login_state.get("ice_skin_progress", 0)) > previous_progress:
-			_set_notice(_t("今天的奖励已到账", "Today's reward is in your account"), false)
-		else:
-			_set_notice(str(result.get("error", _t("领取失败", "Claim failed"))), true)
-		_render()
-		return
-	var body: Dictionary = result.get("body", {})
-	var old_coin := _coin
-	var old_diamond := _diamond
-	_coin = int(body.get("coin", _coin))
-	_diamond = int(body.get("diamond", _diamond))
-	if _coin > old_coin or _diamond > old_diamond:
-		SfxService.play(SfxService.CUE_UI_CURRENCY_GAIN)
-	var reward: Dictionary = body.get("reward", {})
-	if str(reward.get("reward_type", "")) == "avatar_frame":
-		_owned[str(reward.get("item_id", ""))] = true
-	if bool(body.get("skin_unlocked", false)):
-		_owned["prep_skin_ice"] = true
-	var fresh: Dictionary = await AccountManager.fetch_seven_day_login()
-	if int(fresh.get("code", 0)) / 100 == 2:
-		_login_state = fresh.get("body", {}) as Dictionary
-	_render()
-	if bool(body.get("skin_unlocked", false)):
-		DialogService.confirm({"owner": self, "title": _t("冰雪之境已解锁！", "Frost realm unlocked!"),
-			"body": _t("七日点亮完成。冰雪皮肤已永久进入你的账号。", "The frost skin is now permanently yours."),
-			"confirm_text": _t("立即使用", "Equip now"), "cancel_text": _t("稍后", "Later"),
-			"on_result": func(answer: String, _id: String) -> void:
-				if answer == ConfirmDialog.RESULT_CONFIRMED:
-					_equip_ice_skin()})
-	else:
-		DialogService.info({"owner": self, "title": _t("奖励已领取", "Reward claimed"),
-			"body": _t("冰雪之境已点亮第 %d 片。" % int(body.get("day", 0)),
-				"Frost reveal: %d of 7." % int(body.get("day", 0)))})
-
-
-func _equip_ice_skin() -> void:
-	var result: Dictionary = await AccountManager.save_prep_skin("prep_skin_ice")
-	if not is_inside_tree():
-		return
-	if int(result.get("code", 0)) / 100 == 2:
-		PrepSkin.active_id = "prep_skin_ice"
-		_set_notice(_t("冰雪皮肤已使用", "Frost skin equipped"), false)
-	else:
-		_set_notice(str(result.get("error", _t("使用失败", "Could not equip"))), true)
-	_render()
-
-
 func _card(item: Dictionary) -> Control:
 	var grants := str(item.get("grants", ""))
-	var owned := bool(_owned.get(grants, false))
+	var owned := bool(_owned.get(grants, false)) or bool(item.get("_always_owned", false))
+	# 不是商品、要去别处拿的（召唤宠物 / 祈愿皮肤 / 七日登录的冰雪）：值是 "draw" / "wish" / "event" / "none"
+	var acquire := str(item.get("_acquire", ""))
 	var price := int(item.get("price", 0))
 	var currency := str(item.get("currency", "diamond"))
 	var catalog_pending := bool(item.get("_catalog_pending", false))
@@ -1268,6 +1092,9 @@ func _card(item: Dictionary) -> Control:
 		effect.text = PetService.effect_text(grants)
 		effect.tooltip_text = PetService.skill_detail_text(grants)
 		effect.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		# 召唤宠物的效果文字比金币宠物长（猴子那条一行放不下）：截断，全文在悬停提示和召唤面板里
+		effect.clip_text = true
+		effect.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		effect.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
 		effect.add_theme_color_override("font_color", GOOD_COLOR)
 		effect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1279,12 +1106,21 @@ func _card(item: Dictionary) -> Control:
 	price_row.add_theme_constant_override("separation", Tokens.GAP_S)
 	price_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	info_col.add_child(price_row)
-	if owned:
+	if owned or not acquire.is_empty():
+		# 已拥有写「收藏中」；去别处拿的写从哪来（召唤 / 祈愿 / 七日登录），不写价格
 		var owned_text := Label.new()
-		owned_text.text = _t("收藏中", "In collection")
+		owned_text.text = _t("收藏中", "In collection") if owned else _acquire_source_text(acquire)
 		owned_text.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
 		owned_text.add_theme_color_override("font_color", SECTION_COLOR)
 		owned_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if not owned and acquire == "draw":
+			var gem := TextureRect.new()
+			gem.texture = Currency.icon("diamond")
+			gem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			gem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			gem.custom_minimum_size = Vector2(24, 24)
+			gem.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			price_row.add_child(gem)
 		price_row.add_child(owned_text)
 	else:
 		var icon := TextureRect.new()
@@ -1303,6 +1139,7 @@ func _card(item: Dictionary) -> Control:
 		price_row.add_child(price_label)
 
 	var button: Button = ACTION_BUTTON.instantiate()
+	button.name = "Action"
 	button.custom_minimum_size = Vector2(100, Tokens.TOUCH_MIN)
 	button.add_theme_font_size_override("font_size", 18)
 	if owned:
@@ -1312,9 +1149,31 @@ func _card(item: Dictionary) -> Control:
 			button.disabled = active
 			if not active:
 				button.pressed.connect(func() -> void: _equip_pet(grants))
+		elif str(item.get("kind", "")) == CATEGORY_SKINS:
+			var in_use := grants == _active_skin()
+			button.text = _t("使用中", "In use") if in_use else _t("使用", "Equip")
+			button.disabled = in_use
+			if not in_use:
+				button.pressed.connect(func() -> void: _equip_skin(grants))
 		else:
 			button.text = _t("已拥有 ✓", "Owned ✓")
 			button.disabled = true
+	elif not acquire.is_empty():
+		# 🔴 这几种都不是商品：绝不能走到 _confirm_buy（服务端目录里没有这个 id）
+		match acquire:
+			"draw":
+				button.text = _t("去召唤", "Summon")
+				button.pressed.connect(func() -> void: pet_draw_requested.emit())
+			"wish":
+				button.text = _t("去祈愿", "Make a wish")
+				button.pressed.connect(func() -> void: wish_requested.emit(grants))
+			"event":
+				button.text = _t("去活动", "View event")
+				button.pressed.connect(func() -> void: events_requested.emit())
+			_:
+				button.text = _t("暂未开放", "Coming soon")
+				button.disabled = true
+		button.theme_type_variation = Theming.VARIATION_PRIMARY
 	elif catalog_pending:
 		button.text = _t("价格待同步", "Awaiting sync")
 		button.disabled = true
@@ -1566,28 +1425,9 @@ func _select_item(item: Dictionary) -> void:
 
 func _visible_items() -> Array:
 	if _active_category in [CATEGORY_PETS, CATEGORY_ALL]:
-		var local: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/shop.json"))
-		var coin_pets: Array = []
-		if local is Dictionary:
-			for raw in (local as Dictionary).get("items", []):
-				var configured := raw as Dictionary
-				if str(configured.get("kind", "")) != "pet" or str(configured.get("currency", "")) != "coin":
-					continue
-				if not bool(configured.get("enabled", true)):
-					continue
-				var matching: Dictionary = {}
-				for server_raw in _items:
-					var server_item := server_raw as Dictionary
-					if str(server_item.get("id", "")) == str(configured.get("id", "")):
-						matching = server_item
-						break
-				if str(matching.get("currency", "")) == "coin" and int(matching.get("price", -1)) == int(configured.get("price", 0)):
-					coin_pets.append(matching)
-				else:
-					var preview := configured.duplicate()
-					preview["_catalog_pending"] = true
-					coin_pets.append(preview)
-		return coin_pets
+		return _pet_items()
+	if _active_category == CATEGORY_SKINS:
+		return _skin_items()
 	if _active_category == CATEGORY_FRAMES:
 		var local_frames: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/shop.json"))
 		var frames: Array = []
@@ -1614,14 +1454,118 @@ func _visible_items() -> Array:
 	var out: Array = []
 	for raw in _items:
 		var item := raw as Dictionary
-		if _item_category(item) == _active_category and (
-			_active_category != CATEGORY_PETS or str(item.get("currency", "")) == "coin"):
+		if _item_category(item) == _active_category:
 			out.append(item)
 	return out
 
 
+# 宠物页：data/pets/pets.json 里的**全部**宠物，按那边的顺序。
+#   - 本地 shop.json 里有金币价的 -> 商品（服务端目录确认价格；对不上就「价格待同步」，不让买）。
+#   - 在召唤池里的 -> 「去召唤」卡（_acquire = "draw"），打开 PetDrawDialog。
+#   - 两边都不在的（以后的活动宠物）-> 「暂未开放」，有了就照常显示「使用」。
+func _pet_items() -> Array:
+	var coin_pets := _coin_pet_items()
+	var by_grant: Dictionary = {}
+	for raw in coin_pets:
+		by_grant[str((raw as Dictionary).get("grants", ""))] = raw
+	var out: Array = []
+	for raw_pet in DataRegistry.get_table("pets").get("pets", []):
+		var pet_id := str((raw_pet as Dictionary).get("id", ""))
+		if pet_id.is_empty():
+			continue
+		if by_grant.has(pet_id):
+			out.append(by_grant[pet_id])
+			continue
+		out.append({
+			"id": PSEUDO_ITEM_PREFIX + pet_id,
+			"kind": "pet",
+			"grants": pet_id,
+			"name": PetService.display_name(pet_id) if not _english() else str((raw_pet as Dictionary).get("name", pet_id)),
+			"name_en": PetService.display_name(pet_id) if _english() else str((raw_pet as Dictionary).get("name_en", pet_id)),
+			"_acquire": "draw" if pet_id in _draw_pool() else "none",
+		})
+	return out
+
+
+# 外观页：PrepSkin 目录里这个包有图的全部棋盘皮肤，按 data/prep_skins.json 的顺序。
+# 皮肤目前都不直接卖（shop.json 里 enabled=false）：默认那张永远有；祈愿皮肤「去祈愿」；冰雪「去活动」。
+# 以后真上架了某张（服务端目录里有这件商品），就照普通商品显示价格和「购买」。
+func _skin_items() -> Array:
+	var out: Array = []
+	for raw in PrepSkin.catalog():
+		var skin_id := str((raw as Dictionary).get("id", ""))
+		if not PrepSkin.has_skin(skin_id):
+			continue
+		var sold: Dictionary = {}
+		for server_raw in _items:
+			var server_item := server_raw as Dictionary
+			if str(server_item.get("kind", "")) == CATEGORY_SKINS and str(server_item.get("grants", "")) == skin_id:
+				sold = server_item
+				break
+		if not sold.is_empty():
+			out.append(sold)
+			continue
+		var acquire := "none"
+		if WISH_BANNERS.has(skin_id):
+			acquire = "wish"
+		elif skin_id == ICE_SKIN:
+			acquire = "event"
+		out.append({
+			"id": PSEUDO_ITEM_PREFIX + skin_id,
+			"kind": CATEGORY_SKINS,
+			"grants": skin_id,
+			"name": str((raw as Dictionary).get("name", skin_id)),
+			"name_en": str((raw as Dictionary).get("name_en", skin_id)),
+			"_acquire": acquire,
+			"_always_owned": skin_id == PrepSkin.DEFAULT_ID,
+		})
+	return out
+
+
+func _acquire_source_text(acquire: String) -> String:
+	match acquire:
+		"draw":
+			return _t("钻石召唤获得", "From summons")
+		"wish":
+			return _t("祈愿获得", "From wishes")
+		"event":
+			return _t("七日登录获得", "Seven-day event")
+	return _t("暂未开放", "Not available yet")
+
+
+# 正在用的那张；这个包里没有它的图就当默认（与备战页同一个判断）。
+func _active_skin() -> String:
+	return PrepSkin.active_id if PrepSkin.has_skin(PrepSkin.active_id) else PrepSkin.DEFAULT_ID
+
+
+# 金币宠物：以本地 shop.json 排版，服务端目录确认价格；对不上就标「价格待同步」，不让买。
+func _coin_pet_items() -> Array:
+	var local: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/shop.json"))
+	var coin_pets: Array = []
+	if local is Dictionary:
+		for raw in (local as Dictionary).get("items", []):
+			var configured := raw as Dictionary
+			if str(configured.get("kind", "")) != "pet" or str(configured.get("currency", "")) != "coin":
+				continue
+			if not bool(configured.get("enabled", true)):
+				continue
+			var matching: Dictionary = {}
+			for server_raw in _items:
+				var server_item := server_raw as Dictionary
+				if str(server_item.get("id", "")) == str(configured.get("id", "")):
+					matching = server_item
+					break
+			if str(matching.get("currency", "")) == "coin" and int(matching.get("price", -1)) == int(configured.get("price", 0)):
+				coin_pets.append(matching)
+			else:
+				var preview := configured.duplicate()
+				preview["_catalog_pending"] = true
+				coin_pets.append(preview)
+	return coin_pets
+
+
 func _category_has_items(category: String) -> bool:
-	if category in [CATEGORY_DIAMONDS, CATEGORY_FRAMES, CATEGORY_SKINS, CATEGORY_EVENT]:
+	if category in [CATEGORY_DIAMONDS, CATEGORY_FRAMES, CATEGORY_SKINS]:
 		return true
 	if WISH_CATEGORIES.has(category):
 		# 这个包里没有那张皮肤的图（旧包）就不放入口：抽到了也显示不出来
@@ -1723,11 +1667,9 @@ func _unit_items() -> Array:
 	return out
 
 
-# 从备战页「去商城」进来时直接落在棋子页、看那一族。
+# 从备战页「去获取」进来时落在那张皮肤的祈愿页。冰雪不在商城（七日登录在「新闻 / 活动」），
+# Main._show_skin_acquisition 直接把它送去活动页；万一走到这里就落在外观页，那里有「去活动」。
 func open_skin_acquisition(skin_id: String) -> void:
-	if skin_id == "prep_skin_ice":
-		_select_category(CATEGORY_EVENT)
-		return
 	for category in WISH_CATEGORIES:
 		if WISH_CATEGORIES[category] == skin_id:
 			_select_category(category)
@@ -1735,6 +1677,14 @@ func open_skin_acquisition(skin_id: String) -> void:
 	_select_category(CATEGORY_SKINS)
 
 
+# 从别的页回来时落在哪个页签（外观页「去活动」-> 活动页 -> 返回：回到外观页）。
+func open_category(category: String) -> void:
+	if not _category_buttons.has(category):
+		return
+	_select_category(category)
+
+
+# 从备战页「去商城」进来时直接落在棋子页、看那一族。
 func open_units(race: String = "") -> void:
 	if not race.is_empty():
 		_unit_race = race

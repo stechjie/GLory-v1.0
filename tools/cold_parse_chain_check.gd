@@ -166,6 +166,9 @@ const TARGETS: Array[Dictionary] = [
 	{"kind": "script", "path": "res://ui/components/GloryConfirmDialog.gd"},
 	{"kind": "script", "path": "res://ui/components/TouchChoiceButton.gd"},
 	{"kind": "script", "path": "res://scenes/menu/AnnouncementScreen.gd"},
+	# 2026-11-29 七日登录从商城搬进活动页签，新文件单列（同上：新代码没人「连带」解析）。
+	{"kind": "script", "path": "res://scenes/menu/SevenDayLoginPanel.gd"},
+	{"kind": "script", "path": "res://scenes/menu/ShopScreen.gd"},
 	{"kind": "script", "path": "res://scenes/menu/BagScreen.gd"},
 	{"kind": "script", "path": "res://scenes/menu/ChatScreen.gd"},
 	{"kind": "script", "path": "res://scenes/menu/FramePickerPanel.gd"},

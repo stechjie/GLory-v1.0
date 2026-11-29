@@ -198,12 +198,13 @@ var _chat_dot: Label
 var _chat_icon: TextureRect
 # 「朋友」图标右上角的申请红点。显隐只跟 AccountManager 的未读申请集合走。
 var _friends_dot: Label
-# 「公告 / 活动」右上角的红点。显隐只跟 AnnouncementService 走。
+# 「新闻 / 活动」右上角的红点：有没看过的公告，或七日登录今天能领（2026-11-29 七日登录从商城搬到活动页签，
+# 红点也跟着从商店图标挪到这里）。
 var _news_dot: Label
+var _login_claimable := false
 var _mail_dot: Label
 # 9.27：商店 / 公告图标内的实时预览。
 var _shop_preview: Control
-var _shop_dot: Label
 var _shop_preview_timer: Timer
 var _shop_preview_index := 0
 var _news_title: Label
@@ -470,10 +471,8 @@ func _build() -> void:
 	var shop_enter := _add_label(_menu_text("进入商店  ›", "ENTER SHOP  ›"),
 		SHOP_POS + Vector2(43, 222), Vector2(146, 27), 17, "right")
 	_ink(shop_enter)
-	_shop_dot = _add_dot(SHOP_POS + Vector2(SHOP_SIZE.x - 30, 2), "right")
-	_shop_dot.visible = false
 	var shop_hit := _add_hit(SHOP_POS, SHOP_SIZE, _emit_shop, "right")
-	_anim_group([shop_tex, shop_text, _shop_preview, shop_enter, _shop_dot], shop_hit, 2, 0.10)
+	_anim_group([shop_tex, shop_text, _shop_preview, shop_enter], shop_hit, 2, 0.10)
 	var news_tex := _add_texture(TEX_NEWS, NEWS_POS, NEWS_SIZE, "right")
 	var news_text := _add_label(_menu_text("新闻 / 活动", "News / Events"), NEWS_POS + Vector2(43, 5), Vector2(146, 30), 20, "right")
 	_ink(news_text)
@@ -487,7 +486,7 @@ func _build() -> void:
 	_news_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_news_title.visible = false
 	_news_dot = _add_dot(NEWS_POS + Vector2(NEWS_SIZE.x - 30, 2), "right")
-	_news_dot.visible = AnnouncementService.any_unread()
+	_refresh_news_dot()
 	var news_hit := _add_hit(NEWS_POS, NEWS_SIZE, _emit_announcements, "right")
 	_anim_group([news_tex, news_text, _news_title, _news_dot], news_hit, 2, 0.16)
 
@@ -1115,9 +1114,18 @@ func _emit_announcements() -> void:
 
 
 func _on_announcements_changed() -> void:
-	if _news_dot != null and is_instance_valid(_news_dot):
-		_news_dot.visible = AnnouncementService.any_unread()
+	_refresh_news_dot()
 	_refresh_news_title()
+
+
+func _refresh_news_dot() -> void:
+	if _news_dot != null and is_instance_valid(_news_dot):
+		_news_dot.visible = AnnouncementService.any_unread() or _login_claimable
+
+
+# Main 打开「新闻 / 活动」时问一句：今天七日登录能领就直接落在活动页签。
+func events_claimable() -> bool:
+	return _login_claimable
 
 
 # 「邮件」：此前是「敬请期待」（docs/邮件系统设计.md）。
@@ -1289,10 +1297,11 @@ func _refresh_login_dot() -> void:
 	if not AccountManager.is_logged_in():
 		return
 	var result: Dictionary = await AccountManager.fetch_seven_day_login()
-	if not is_inside_tree() or _shop_dot == null:
+	if not is_inside_tree():
 		return
 	if int(result.get("code", 0)) / 100 == 2:
-		_shop_dot.visible = bool((result.get("body", {}) as Dictionary).get("claimable_today", false))
+		_login_claimable = bool((result.get("body", {}) as Dictionary).get("claimable_today", false))
+		_refresh_news_dot()
 
 # 9.27：公告图标内显示最新公告标题（含【系统】/【活动】等分类标签）。
 func _refresh_news_title() -> void:

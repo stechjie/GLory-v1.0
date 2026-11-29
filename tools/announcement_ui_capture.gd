@@ -23,6 +23,11 @@ const SETTLE_FRAMES := 20
 const REFERENCE := Vector2i(1672, 941)
 # 矮窗口：同 chat_ui_capture 的 PREP_WINDOW，941 高时看不出的挤压在 720 高才出来。
 const SHORT := Vector2i(1280, 720)
+const PHONE := Vector2i(1600, 720)
+# 活动页签的七日登录固定状态（GET /v1/me/seven-day-login 的 body）。claimed_days 必须写成 float：
+# 线上 JSON 数字一律解析成 float，夹具写 int 会绕开 10.01 那个「领了还显示未解锁」的类型坑。
+const SEVEN_DAY_FIXTURE := {"current_day": 4, "claimed_days": [1.0, 2.0, 3.0],
+	"claimable_today": true, "completed": false, "ice_skin_progress": 3}
 
 # 标题上限 60 字（database/008 的 announcement_title_zh），取接近上限的长度看截断。
 const LONG_TITLE := "夏日限定活动：连续登录七天领取限定头像框与大量萝卜，第七天还有额外惊喜等你来拿"
@@ -52,9 +57,16 @@ func _ready() -> void:
 	await _capture_screen("screen_square_image_preview", 903)
 	await _capture_banner()
 
+	await _capture_events("events_seven_day_claimable")
+
 	DisplayServer.window_set_size(SHORT)
 	await _capture_screen("screen_1280x720", 901)
+	await _capture_events("events_seven_day_1280x720")
 	await _capture_popup("popup_1280x720", 901)
+	# 手机 20:9（1600x720 逻辑尺寸，最窄的那种）：七张奖励卡要一排放下
+	DisplayServer.window_set_size(PHONE)
+	await _capture_events("events_seven_day_phone_20x9")
+	DisplayServer.window_set_size(SHORT)
 
 	var previous_locale := LocaleManager.get_locale()
 	LocaleManager.set_locale("en")
@@ -147,6 +159,24 @@ func _capture_screen(shot_name: String, focus_id: int) -> void:
 	var screen = SCREEN_SCENE.instantiate()
 	screen.configure(focus_id)
 	add_child(screen)
+	await _settle()
+	await _shot(shot_name)
+	remove_child(screen)
+	screen.queue_free()
+	await get_tree().process_frame
+
+
+# 「活动」页签：七日登录面板用固定状态（不发请求），今天能领第 4 天。
+func _capture_events(shot_name: String) -> void:
+	var screen = SCREEN_SCENE.instantiate()
+	var state := SEVEN_DAY_FIXTURE.duplicate(true)
+	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/seven_day_login.json"))
+	state["rewards"] = (raw as Dictionary).get("rewards", []) if raw is Dictionary else []
+	screen.set_meta("ui_capture_fixture_seven_day", state)
+	screen.configure(0, "events")
+	add_child(screen)
+	# 两轮：面板弹入要 ~0.45 秒，一轮 20 帧在快机器上会拍到半透明
+	await _settle()
 	await _settle()
 	await _shot(shot_name)
 	remove_child(screen)
