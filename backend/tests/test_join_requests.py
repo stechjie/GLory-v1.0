@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, friends, join_requests, players, profile, realtime
+from app import db, friends, join_requests, players, presence, profile, realtime
 from app.config import get_settings
 from app.jwt_verify import Claims, TokenError
 from app.main import app
@@ -86,6 +86,8 @@ class _Verifier:
 class _Hub:
     def __init__(self) -> None:
         self.online = {B}
+        # 关了「在线显示」的人（2026-11-29）。连接照样在线，别人眼里是离线。
+        self.hidden: set[uuid.UUID] = set()
         self.sent: list[tuple[uuid.UUID, dict]] = []
 
     def is_online(self, player_id: uuid.UUID) -> bool:
@@ -127,6 +129,14 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(profile, "get_by_friend_code", _by_code)
     hub = _Hub()
     monkeypatch.setattr(realtime, "hub", lambda: hub)
+
+    # presence.appears_online 查库读开关；这里不连库，按 hub.hidden 回答。
+    async def _visibility(player_id: uuid.UUID) -> dict:
+        hidden = player_id in hub.hidden
+        return {"presence_visibility": "nobody" if hidden else "friends",
+                "room_visibility": "friends"}
+
+    monkeypatch.setattr(presence, "get_visibility", _visibility)
     book = join_requests.JoinRequests()
     monkeypatch.setattr(join_requests, "current", lambda: book)
     routes._request_limiter.reset()
@@ -172,6 +182,40 @@ def test_request_needs_friend_online(wired) -> None:
     assert r.status_code == 409, r.text
     assert "不在线" in r.json()["detail"]
     assert hub.sent == []
+
+
+def test_hidden_friend_cannot_be_asked_and_looks_offline(wired) -> None:
+    """2026-11-29：关了「在线显示」的好友不能被申请加入。
+
+    🔴 回的必须和真离线**一字不差**（状态码 + 文案）—— 不一样的话，
+    拿同一个好友码试一下就知道他其实在线，开关等于作废。
+    """
+    hub = wired
+    hub.hidden.add(B)
+    with TestClient(app) as client:
+        hidden = client.post("/v1/me/join-requests", json={"friend_code": "BBBB3333", "room_id": 42},
+                             headers=_auth())
+        # 申请有 3 秒一次的限流；两次之间清掉，比的才是「隐身」和「离线」本身。
+        routes._request_limiter.reset()
+        offline = client.post("/v1/me/join-requests", json={"friend_code": "CCCC4444", "room_id": 42},
+                              headers=_auth())
+    assert hidden.status_code == 409, hidden.text
+    assert (hidden.status_code, hidden.json()) == (offline.status_code, offline.json())
+    assert hub.sent == [], "隐身的人不该收到申请推送"
+
+
+def test_hidden_requester_can_still_ask(wired) -> None:
+    """用户定的另一半：自己关了「在线显示」，**照样能申请加入别人的房间**。
+
+    只查被申请的那一方；把申请人也查了的话，隐身的人就再也进不了好友的房。
+    """
+    hub = wired
+    hub.hidden.add(A)
+    with TestClient(app) as client:
+        r = client.post("/v1/me/join-requests", json={"friend_code": "BBBB3333", "room_id": 42},
+                        headers=_auth())
+    assert r.status_code == 200, r.text
+    assert [to for to, _ in hub.sent] == [B]
 
 
 def test_request_is_rate_limited(wired) -> None:

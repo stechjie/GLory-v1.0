@@ -51,6 +51,9 @@ _PREPARED: list[tuple[str, str]] = [
     # 心跳（PUT /v1/me/presence）。同样引用 in_match ——
     # 这条挂了的症状是**所有人一起显示离线**，比朋友页报错更难往「漏跑迁移」上想。
     ("presence._HEARTBEAT", presence._HEARTBEAT),
+    # 设置页「在线显示」开关（PUT /v1/me/presence/visibility，2026-11-29 起带回推送要用的
+    # in_match 等列）。这条挂了的症状是「开关保存失败」。
+    ("presence._SET_VISIBILITY", presence._SET_VISIBILITY),
     # 服务控制（035）。这条挂了的症状最隐蔽：service_control.read() 会把
     # 「表不存在」当成「功能没部署」而**放行一切** —— 也就是维护开关悄悄失效，
     # 后台按了也没用，而且没有任何报错。所以必须在启动时喊出来。

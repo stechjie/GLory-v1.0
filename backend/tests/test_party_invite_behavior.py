@@ -43,7 +43,7 @@ import uuid
 
 import asyncpg
 
-from app import chat, db, friends, party as party_mod, players, profile, realtime
+from app import chat, db, friends, party as party_mod, players, presence, profile, realtime
 import app.routes.party as route
 
 HOST = uuid.uuid4()
@@ -66,9 +66,10 @@ class _FakeConn:
 class _FakeHub:
     def __init__(self) -> None:
         self.pushes: list[tuple[uuid.UUID, dict]] = []
+        self.connected = True
 
     def is_online(self, _player_id) -> bool:
-        return True
+        return self.connected
 
     async def send_to_player(self, player_id, payload) -> int:
         self.pushes.append((player_id, payload))
@@ -105,6 +106,14 @@ class PartyInviteBehaviorTest(unittest.TestCase):
         patch(friends, "relation_to", relation_to)
         patch(profile, "get_by_friend_code", get_by_friend_code)
         patch(realtime, "hub", lambda: self.hub)
+
+        # presence.appears_online 查库读「在线显示」开关（2026-11-29）；这里不连库。
+        self.target_visibility = "friends"
+
+        async def get_visibility(_player_id):
+            return {"presence_visibility": self.target_visibility, "room_visibility": "friends"}
+
+        patch(presence, "get_visibility", get_visibility)
 
         # 队伍状态用**真的** Parties —— 复刻一份会随生产代码漂移，测了等于没测。
         self.parties = party_mod.Parties()
@@ -233,6 +242,36 @@ class PartyInviteBehaviorTest(unittest.TestCase):
         self.assertEqual(dms[0][0], TARGET, "dm 要推给被邀请人，不是邀请人自己")
         self.assertEqual(dms[0][1]["message"]["kind"], chat.PARTY_INVITE_KIND,
                          "dm 推送里的 kind 丢了的话，气泡与聊天记录都会是普通文本")
+
+    def test_hidden_friend_cannot_be_invited_and_looks_offline(self) -> None:
+        """2026-11-29：关了「在线显示」的好友不能被邀请组队。
+
+        🔴 回的必须和真离线**一字不差**（状态码 + 文案），而且什么都不能发出去
+        （没有私聊、没有 party_invite 推送）—— 否则一试就知道他其实在线。
+        """
+        async def must_not_send(*_a, **_k):
+            self.calls["chat_send"] += 1
+            raise AssertionError("隐身的人不该收到邀请私聊")
+
+        self._patch_chat_send(must_not_send)
+        self._new_room()
+
+        self.target_visibility = "nobody"
+        hidden_exc, _ = self._invite()
+
+        route._invite_limiter._hits.clear()
+        self.target_visibility = "friends"
+        self.hub.connected = False
+        offline_exc, _ = self._invite()
+
+        self.assertIsNotNone(hidden_exc, "邀请隐身的人应当被拒")
+        self.assertIsNotNone(offline_exc, "邀请离线的人应当被拒")
+        self.assertEqual((getattr(hidden_exc, "status_code", None), getattr(hidden_exc, "detail", None)),
+                         (getattr(offline_exc, "status_code", None), getattr(offline_exc, "detail", None)),
+                         "隐身和真离线的拒绝必须一模一样")
+        self.assertEqual(getattr(hidden_exc, "status_code", None), 409)
+        self.assertEqual(self.calls["chat_send"], 0)
+        self.assertEqual(self.hub.pushes, [])
 
 
 if __name__ == "__main__":

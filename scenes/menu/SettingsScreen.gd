@@ -35,6 +35,18 @@ var _btn_zh: Button
 var _btn_en: Button
 var _quality_btns: Array[Button] = []
 var _board_guides_btn: CheckButton
+# 11.29「在线显示」开关。和这一页其他开关不同，它存在**服务器**上
+# （backend/app/presence.py 的 presence_visibility），不在 PlayerProfile 里。
+var _online_btn: CheckButton
+# 服务器上那两个可见性开关（presence_visibility / room_visibility）。没读到之前是空的。
+# 换语言整页重建时**不清**它 —— 值没变，不用再拉一次。
+var _online_state: Dictionary = {}
+# 正在读 / 正在存：开关灰掉，防连点。
+var _online_busy := false
+# 正在存的目标值（1 开 / 0 关 / -1 没在存）。存的时候先按玩家点的显示，不让滑块跳回去再跳过来。
+var _online_saving_to := -1
+# 出错时开关后面那句说明的翻译键（读不到 / 存失败）。空 = 没出错。
+var _online_error := ""
 var _presentation_btns: Dictionary = {}
 # 每个开关的原始标题。刷新时要在它后面拼「开 / 关」，不能拿已经拼过的文本再拼一次。
 var _presentation_labels: Dictionary = {}
@@ -189,6 +201,29 @@ func _build() -> void:
 
 	var sep_guides := HSeparator.new()
 	panel.add_child(sep_guides)
+
+	# 11.29：「在线显示」，排在「战场辅助标记」上面（用户口径），默认开。
+	# 关掉 = 好友看到你离线，也不能邀请你组队、不能申请加入你；你自己申请加入别人不受影响
+	# （服务端 presence.appears_online）。它存在服务器上，换设备也跟着走 ——
+	# 所以先读，读到之前 / 读失败时灰着；点了要等服务器回，失败就弹回原位。
+	_online_btn = CheckButton.new()
+	_online_btn.name = "OnlineStatus"
+	_online_btn.custom_minimum_size = Vector2(280, Tokens.TOUCH_MIN)
+	_online_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_online_btn.toggled.connect(_on_online_toggled)
+	panel.add_child(_online_btn)
+	var online_hint := Label.new()
+	online_hint.name = "OnlineStatusHint"
+	online_hint.text = tr("settings_online_status_hint")
+	online_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	online_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	online_hint.custom_minimum_size = Vector2(400, 0)
+	online_hint.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	online_hint.add_theme_font_size_override("font_size", 16)
+	online_hint.add_theme_color_override("font_color", Kit.INK_SOFT)
+	panel.add_child(online_hint)
+	_refresh_online_button()
+	_load_online_state()
 
 	_board_guides_btn = CheckButton.new()
 	_board_guides_btn.text = tr("settings_board_guides")
@@ -461,6 +496,101 @@ func _refresh_board_guides_button() -> void:
 	_board_guides_btn.button_pressed = on
 	_board_guides_btn.modulate = Color(1.0, 0.95, 0.82) if on else Color(0.78, 0.74, 0.68)
 	_board_guides_btn.text = _toggle_label(tr("settings_board_guides"), on)
+
+# --- 11.29「在线显示」 ---------------------------------------------------------
+
+# 服务器回来的 body -> 只留两个开关。缺字段按默认 'friends'（= 显示），同服务端 get_visibility。
+static func visibility_from(body: Variant) -> Dictionary:
+	var src: Dictionary = body if body is Dictionary else {}
+	return {
+		"presence_visibility": str(src.get("presence_visibility", "friends")),
+		"room_visibility": str(src.get("room_visibility", "friends")),
+	}
+
+
+# 开关该不该是「开」。'friends' 以外一律算关（服务端只认 friends / nobody 两档）。
+static func online_shown(state: Dictionary) -> bool:
+	return str(state.get("presence_visibility", "friends")) == "friends"
+
+
+# 关 / 开 -> 要发给服务器的整份两个开关。**房间开关原样带回去**：接口是整份覆盖，
+# 这一页没有房间开关，发默认值会把玩家以前设过的悄悄改掉。
+static func visibility_request(state: Dictionary, show_online: bool) -> Dictionary:
+	return {
+		"presence_visibility": "friends" if show_online else "nobody",
+		"room_visibility": str(state.get("room_visibility", "friends")),
+	}
+
+
+func _load_online_state() -> void:
+	if not _online_state.is_empty() or _online_busy:
+		return
+	# 没登录（离线自测、登录还没完成）：读不了也存不了，灰着并说明。
+	if not AccountManager.is_logged_in():
+		_online_error = "settings_online_status_unavailable"
+		_refresh_online_button()
+		return
+	_online_busy = true
+	_online_error = ""
+	_refresh_online_button()
+	var result: Dictionary = await AccountManager.fetch_presence_visibility()
+	_online_busy = false
+	if not is_inside_tree():
+		return
+	if int(result.get("code", 0)) == 200:
+		_online_state = visibility_from(result.get("body", {}))
+	else:
+		# 读失败**不猜**：猜「开」的话玩家以为自己在线显示，其实可能是关的。重开设置页会再读一次。
+		_online_error = "settings_online_status_unavailable"
+	_refresh_online_button()
+
+
+func _on_online_toggled(enabled: bool) -> void:
+	if _online_busy or _online_state.is_empty():
+		# 读到之前 / 正在存的时候开关是灰的，按理点不到；万一点到了就弹回原位。
+		_refresh_online_button()
+		return
+	SfxService.play(SfxService.CUE_SETTINGS_SWITCH)
+	var previous: Dictionary = _online_state.duplicate()
+	var body := visibility_request(previous, enabled)
+	_online_busy = true
+	_online_saving_to = 1 if enabled else 0
+	_online_error = ""
+	_refresh_online_button()
+	var result: Dictionary = await AccountManager.update_presence_visibility(
+		str(body["presence_visibility"]), str(body["room_visibility"]))
+	_online_busy = false
+	_online_saving_to = -1
+	if not is_inside_tree():
+		return
+	if int(result.get("code", 0)) == 200:
+		_online_state = visibility_from(result.get("body", {}))
+	else:
+		_online_state = previous
+		_online_error = "settings_online_status_save_failed"
+	_refresh_online_button()
+
+
+func _refresh_online_button() -> void:
+	if _online_btn == null or not is_instance_valid(_online_btn):
+		return
+	var known := not _online_state.is_empty()
+	var on := online_shown(_online_state) if known else true
+	if _online_saving_to >= 0:
+		on = _online_saving_to == 1
+	# 不发 toggled：发了就会再存一次。
+	_online_btn.set_pressed_no_signal(on)
+	_online_btn.disabled = _online_busy or not known
+	_online_btn.modulate = Color(1.0, 0.95, 0.82) if on else Color(0.78, 0.74, 0.68)
+	var base := tr("settings_online_status")
+	if not known:
+		var reason := _online_error if not _online_error.is_empty() else "settings_online_status_loading"
+		_online_btn.text = "%s  %s" % [base, tr(reason)]
+	elif not _online_error.is_empty():
+		_online_btn.text = "%s · %s" % [_toggle_label(base, on), tr(_online_error)]
+	else:
+		_online_btn.text = _toggle_label(base, on)
+
 
 func _refresh_lang_buttons() -> void:
 	if not is_instance_valid(_btn_zh) or not is_instance_valid(_btn_en):

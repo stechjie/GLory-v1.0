@@ -19,7 +19,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from app import db, friends, join_requests, players, profile, realtime
+from app import db, friends, join_requests, players, presence, profile, realtime
 from app.jwt_verify import Claims
 from app.rate_limit import RateLimited, SlidingWindowLimiter
 from app.routes.me import current_claims
@@ -72,7 +72,10 @@ async def request_join(body: RequestBody,
     if relation != "friends":
         raise HTTPException(status_code=403, detail="只能申请加入好友的房间")
     target = await profile.get_by_friend_code(code)
-    if target is None or not realtime.hub().is_online(target.player_id):
+    # 2026-11-29：关了「在线显示」的好友不能被申请加入，提示和真离线一字不差
+    # （见 presence.appears_online）。**申请人自己**关没关不管 —— 用户定的是
+    # 「隐身的人能请求加入别人的队伍」，所以这里只查被申请的那一方。
+    if target is None or not await presence.appears_online(target.player_id):
         raise HTTPException(status_code=409, detail="好友当前不在线")
     request, replaced = join_requests.current().create(me.player_id, target.player_id, body.room_id)
     if replaced is not None and replaced.id != request.id:
