@@ -1450,9 +1450,13 @@ static func _add_open_pct(f: Dictionary, key: String, pct: float) -> void:
 		f["money_set_hp_multiplier"] = (1.0 + hp_sum) / maxf(0.01, 1.0 + hp_sum - money)
 
 
+const DEFENSE_SET_FLAT_DEF := 30
+
+
 static func _apply_defense_set_bonus(f: Dictionary) -> void:
 	_add_open_pct(f, "max_hp", 0.30)
-	_add_open_pct(f, "defense", 0.30)
+	# 11.29 用户定：防御 +30% → 固定 +30。棋子防御普遍低，乘 30% 几乎加不出东西。
+	f.defense = int(f.get("defense", 0)) + DEFENSE_SET_FLAT_DEF
 	f.dodge = DamageService.stack_dodge(float(f.get("dodge", 0.0)), 0.15)
 
 

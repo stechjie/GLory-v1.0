@@ -69,7 +69,8 @@ func _ready() -> void:
 		push_error("final status: multiplayer altar did not deduct the Excel HP cost")
 		get_tree().quit(1)
 		return
-	if not FinalStatusCatalog.synergy_cn("undead", 2).get("detail_cn", "").contains("30%"):
+	# 11.26 用户定：灵 2 剧毒抑疗 30% → 40%（这条断言当时漏改）。
+	if not FinalStatusCatalog.synergy_cn("undead", 2).get("detail_cn", "").contains("40%"):
 		push_error("final status: undead heal reduction is missing")
 		get_tree().quit(1)
 		return

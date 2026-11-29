@@ -47,6 +47,7 @@ static func prepare_tutorial_state(kind: String) -> Dictionary:
 				f.shield = maxi(1, int(float(f.max_hp) * HUMAN_SHIELD_PCT))
 	_apply_opening_unit_skills(player, enemy, battle_log, state)
 	BattleSimTreasures._apply_opening_treasures(player, battle_log)
+	BattleSimTreasures._apply_time_compress_enemy_cooldown(player, enemy)
 	_snapshot_base_stats(player + enemy)
 	BattleSimTreasures.stamp_mother_counters(state)
 	return state
@@ -202,6 +203,8 @@ static func _finalize_team_opening(state: Dictionary) -> void:
 	_apply_opening_unit_skills(player, enemy, battle_log, state)
 	BattleSimTreasures._apply_opening_treasures(player, battle_log)
 	BattleSimTreasures._apply_opening_treasures(enemy, battle_log)
+	BattleSimTreasures._apply_time_compress_enemy_cooldown(player, enemy)
+	BattleSimTreasures._apply_time_compress_enemy_cooldown(enemy, player)
 	_snapshot_base_stats(player + enemy)
 	BattleSimTreasures.stamp_mother_counters(state)
 	constrain_battle_positions(state)
@@ -1647,7 +1650,8 @@ static func _tick_skills(casters: Array, opponents: Array, state: Dictionary) ->
 				if BattleSimSkills._skill_ally_meteor(caster, opponents, d):
 					caster.skill_ready = float(state.elapsed) + float(d.get("skill_cd", 12.0))
 		var new_ready := float(caster.get("skill_ready", old_ready))
-		if new_ready > float(state.elapsed) and float(caster.get("skill_cd_multiplier", 1.0)) < 1.0:
+		# 倍率 < 1 是自己的时空压缩；> 1 是对面的时空压缩给加长的（11.29）。
+		if new_ready > float(state.elapsed) and not is_equal_approx(float(caster.get("skill_cd_multiplier", 1.0)), 1.0):
 			caster.skill_ready = float(state.elapsed) + (new_ready - float(state.elapsed)) * float(caster.skill_cd_multiplier)
 		if float(caster.get("skill_ready", old_ready)) != old_ready and _skill_cast_should_shake(caster):
 			_add_visual_event(state, "skill_shake", caster, 9.0 if bool(d.get("is_boss", false)) or d.has("series") else 6.5, 0.22)

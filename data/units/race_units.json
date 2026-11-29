@@ -609,7 +609,7 @@
                       "id":  "undead_spike",
                       "star4":  {
                           "duration":  8,
-                          "def_down_pct":  0.60
+                          "def_down_pct":  0.70
                       },
                       "name":  "刺灵",
                       "race":  "undead",

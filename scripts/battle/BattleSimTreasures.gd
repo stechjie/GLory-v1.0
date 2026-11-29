@@ -191,7 +191,10 @@ static func _apply_attack_treasure_effects(attacker: Dictionary, target: Diction
 	if _f_has_set(attacker, "element") and _treasure_ready(attacker, "set_element", float(state.elapsed)) and RngService.rng.randf() < 0.20:
 		_apply_element_set_burst(attacker, target, state)
 		_set_treasure_cd(attacker, "set_element", float(state.elapsed), 2.0)
-	if _f_has_treasure(attacker, "ctrl_shockwave") and _treasure_ready(attacker, "ctrl_shockwave", float(state.elapsed)):
+	# 11.29 用户定：震荡余波开战 2 秒后才开始生效，前 2 秒的普攻不触发、也不占它的冷却。
+	# （当天先把腐蚀毒针 / 打断锁链 / 时空压缩也一起延后，用户改定这三件前 2 秒照常触发。）
+	var shock_live := float(state.elapsed) >= SHOCKWAVE_START_SEC - 0.0001
+	if shock_live and _f_has_treasure(attacker, "ctrl_shockwave") and _treasure_ready(attacker, "ctrl_shockwave", float(state.elapsed)):
 		var shock_duration := 2.0 if _f_has_linkage(attacker, "link_hu_pai_master") else 1.0
 		StatusEffectService.add_status(target, "stun", shock_duration, {})
 		_set_treasure_cd(attacker, "ctrl_shockwave", float(state.elapsed), 5.0)
@@ -233,8 +236,8 @@ static func _apply_opening_treasures(player: Array, event_log: Array[String]) ->
 		if _f_has_treasure(f, "def_phantom_step"):
 			f.dodge = DamageService.stack_dodge(float(f.get("dodge", 0.0)), 0.20)
 		if _f_has_treasure(f, "ctrl_time_compress"):
-			f.skill_cd_multiplier = 0.75
-			f.skill_ready = float(f.get("skill_ready", 0.0)) * 0.75
+			f.skill_cd_multiplier = TIME_COMPRESS_OWN_CD_MULT
+			f.skill_ready = float(f.get("skill_ready", 0.0)) * TIME_COMPRESS_OWN_CD_MULT
 		if _f_has_treasure(f, "atk_blood_pact"):
 			_add_open_pct(f, "atk", 0.50 if _f_has_linkage(f, "link_hu_pai_master") else 0.25)
 			# Blood Pact pays HP for power but is not allowed to kill its holder.
@@ -255,6 +258,33 @@ static func _apply_opening_treasures(player: Array, event_log: Array[String]) ->
 			# （BattleSimShared._fighter_from_cell → UnitGrowth.stat_multiplier）。
 	if GameState.owned_treasures.has("ctrl_time_compress"):
 		event_log.append(TranslationServer.translate("log_time_compress"))
+
+
+# 11.29 用户定：时空压缩再加一条——敌方全体技能冷却 +15%。
+#   · 第一次放技能的时间不延后（用户定），只拉长放过之后的每一次冷却。
+#   · 只要持有方有一枚吃宝藏的棋子带着它就生效；同一方多人持有不叠加。
+#   · 对象：敌方的普通棋子、佣兵、法阵友军里「有冷却的主动技能」（BattleSimShared.has_active_cooldown_skill）。
+#     Boss、偷袭者这类无冷却技能、被动技能都不受影响。
+#   · 与对方自己的时空压缩相乘：0.75 × 1.15。
+# 两边的开场宝藏都发完之后再调（对方自己的 0.75 已经写好）。开战后才出现的单位（分身照抄本体，会带上；
+# 新召唤出来的不带）不补。
+const TIME_COMPRESS_ENEMY_CD_MULT := 1.15
+const TIME_COMPRESS_OWN_CD_MULT := 0.75
+# 11.29 用户定：震荡余波开战这么多秒后才开始生效。
+const SHOCKWAVE_START_SEC := 2.0
+
+static func _apply_time_compress_enemy_cooldown(holders: Array, opponents: Array) -> void:
+	var active := false
+	for f in holders:
+		if not _ignores_treasure(f) and _f_has_treasure(f, "ctrl_time_compress"):
+			active = true
+			break
+	if not active:
+		return
+	for o in opponents:
+		if not BattleSimShared.has_active_cooldown_skill(o):
+			continue
+		o["skill_cd_multiplier"] = float(o.get("skill_cd_multiplier", 1.0)) * TIME_COMPRESS_ENEMY_CD_MULT
 
 
 static func _apply_post_damage_treasures(attacker: Dictionary, target: Dictionary, state: Dictionary, dealt: int) -> void:

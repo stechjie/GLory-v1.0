@@ -1181,10 +1181,10 @@
       "skill_id": "defense_down_attack",
       "skill_name_cn": "腐蚀攻击",
       "skill_cn_1to3": "腐蚀攻击：普通攻击降低目标防御35%，持续5.0秒。",
-      "skill_cn_4": "腐蚀攻击：普通攻击降低目标防御60%，持续8.0秒。",
+      "skill_cn_4": "腐蚀攻击：普通攻击降低目标防御70%，持续8.0秒。",
       "skill_en_1to3": "Corrosive Strike: Normal attacks reduce target DEF by 35% for 5.0s.",
       "skill_raw_params": "def_down_pct = 0.35\nduration = 5",
-      "star4_changes": "def_down_pct: 0.35 → 0.6\nduration: 5 → 8",
+      "star4_changes": "def_down_pct: 0.35 → 0.7\nduration: 5 → 8",
       "stats": {
         "1": {
           "hp": 850,
@@ -1835,7 +1835,7 @@
     "ctrl_time_compress": {
       "name_cn": "时空压缩",
       "category_cn": "控制",
-      "effect_cn": "本方棋子全部技能冷却 ×0.75，开场冷却也 ×0.75",
+      "effect_cn": "我方普通棋子技能冷却缩短 25%，首次与后续冷却均乘以 0.75；敌方全体（含佣兵，Boss 除外）有冷却的技能冷却延长 15%，第一次释放时间不变、之后每次冷却延长，无冷却技能不受影响",
       "hu_pai_text_cn": "—"
     },
     "ctrl_binding_weight": {
@@ -1986,6 +1986,6 @@
       "effect_cn": "需要：生命丰碑 + 黄金祭坛 + 震荡余波 + 血契之刃 + 狂怒阵容。生命丰碑 ×1.20→×1.40；震荡余波眩晕 1→2 秒；血契之刃 ×1.25→×1.50；狂怒阵容上限 8→9。黄金祭坛使用不扣法阵 HP；选到胡牌手立即回复法阵 HP +2（上限 50）。\n表内字段：positive_effect_multiplier = 2"
     }
   },
-  "balance_version": "0573dc73a7fb35e35727a14e96b5f0c136446fbec56af4dbd36315ed053eca6b",
-  "final_workbook_sha256": "a6d8f675904556671a6dea09dd40f61dd2c0164a034020283845e7e5f7f34516"
+  "balance_version": "137ca04cc6c53c733699b6f9ec19fd4c6f6a1d12a3c8754e32537f71a44a6008",
+  "final_workbook_sha256": "433c31e2c1c2e51bb0de7a16e186bced3f1643ceef8c50d9de03236f4075413a"
 }

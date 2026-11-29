@@ -54,8 +54,8 @@
    "name_en": "Shockwave",
    "effect": "当前目标眩晕 1 秒，冷却 5 秒；胡牌手激活后眩晕 2 秒",
    "effect_en": "Stun the current target for 1s, 5s cooldown; 2s once Winning Hand is active",
-   "trigger": "我方普通棋子攻击时",
-   "trigger_en": "When an allied normal piece attacks"
+   "trigger": "我方普通棋子攻击时（开战 2 秒后才开始生效）",
+   "trigger_en": "When an allied normal piece attacks (starts 2s into battle)"
   },
   "ctrl_corrosive_needle": {
    "name": "腐蚀毒针",
@@ -76,8 +76,8 @@
   "ctrl_time_compress": {
    "name": "时空压缩",
    "name_en": "Time Compress",
-   "effect": "我方普通棋子技能冷却缩短 25%，首次与后续冷却均乘以 0.75",
-   "effect_en": "Allied normal pieces' skill cooldowns are cut by 25% — opening and later cooldowns both ×0.75",
+   "effect": "我方普通棋子技能冷却缩短 25%；敌方全体（含佣兵，Boss 除外）技能冷却延长 15%：第一次释放时间不变，之后每次冷却延长；没有冷却的技能不受影响",
+   "effect_en": "Allied normal pieces' skill cooldowns are cut by 25%. All enemies' skill cooldowns (mercenaries included, Bosses excluded) are 15% longer. Their first cast is not delayed; every cooldown after it is. Skills without a cooldown are unaffected",
    "trigger": "持续生效",
    "trigger_en": "Always active"
   },
@@ -298,8 +298,8 @@
    "name_en": "4 Defense",
    "requires_text": "任意 4 件防御宝藏",
    "requires_text_en": "Any 4 Defense treasures",
-   "effect": "普通棋子开战 HP/DEF +30%，闪避 +15%。",
-   "effect_en": "Normal units gain HP/DEF +30% and Dodge +15% at battle start."
+   "effect": "普通棋子开战 HP +30%，DEF +30，闪避 +15%。",
+   "effect_en": "Normal units gain HP +30%, DEF +30 and Dodge +15% at battle start."
   },
   "set_control": {
    "name": "4控制",
