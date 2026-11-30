@@ -81,9 +81,8 @@ var _friends_loading := false
 #      [查看资料] [邀请] [私聊] 排在同一排（LobbyPopover.open_friend_card）。
 #   3. 私聊 = 在房间上面叠一层完整私聊界面（LobbyPopover.open_private_chat）。
 #
-# 面板底图换成 friends_wide.png：原图 427×850 横向三切（四角原样、中间拉长）到 733×850，
-# 正好是 345×400 的比例 —— 直接把原图拉宽 1.5 倍，四角的叶子和卷边会被压扁。
-const TEX_FRIENDS_WIDE := preload("res://assets/ui/room_parchment/friends_wide.png")
+# 好友面板使用现有原图九宫格，不依赖未交付的宽版衍生图片。
+const LobbyFriendsPanel := preload("res://ui/components/LobbyFriendsPanel.gd")
 # 右缘从 1570 挪到 1600、左缘往左长到 1255：右上座位（C）的名牌右缘在 1209，两边留 46。
 const FRIENDS_PANEL_POS := Vector2(1255, 180)
 const FRIENDS_PANEL_SIZE := Vector2(345, 400)
@@ -102,7 +101,7 @@ const FRIEND_ONLINE_COLOR := Color("2f7d45")     # 同 FriendsScreen.ONLINE_COLO
 const FRIEND_BUSY_COLOR := Color("a0661c")
 const FRIEND_OFFLINE_COLOR := Color("8c7a66")    # 同 FriendsScreen.OFFLINE_COLOR
 const ACTION := preload("res://ui/components/GloryActionButton.tscn")
-var _friends_panel: TextureRect
+var _friends_panel: Control
 # 最近一次拉到的全部好友，和渲染它用的内容签名（数据没变就不重建，见 _friends_signature）。
 var _friends: Array = []
 var _friends_sig := ""
@@ -899,8 +898,12 @@ func _build() -> void:
 	_room_id_lbl = _add_room_title_line("", 83, 24, 16, PARCH_INK)
 	_start_status_lbl = _add_room_title_line("", 106, 24, 15, PARCH_INK)
 	# 右侧朋友列表：锚定屏幕右边（edge="right"）。11-26 起宽 345（原 230），见 FRIENDS_PANEL_POS。
-	_friends_panel = _add_texture(TEX_FRIENDS_WIDE, FRIENDS_PANEL_POS, FRIENDS_PANEL_SIZE, "right")
+	_friends_panel = LobbyFriendsPanel.new()
+	_friends_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_friends_panel)
+	_track(_friends_panel, FRIENDS_PANEL_POS, FRIENDS_PANEL_SIZE, 0, "right")
 	_friends_panel.name = "FriendsPanel"
+
 	_add_label(_room_text("朋友列表", "Friends"), FRIENDS_TITLE_POS, FRIENDS_TITLE_SIZE, 24,
 		PARCH_SECTION, "right", false)
 	var friends_scroll := TouchScrollContainer.new()

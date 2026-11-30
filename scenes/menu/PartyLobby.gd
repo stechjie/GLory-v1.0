@@ -32,7 +32,7 @@ const BUTTON_MODE_ACTIVE := preload("res://assets/ui/party_lobby/party_button_mo
 # （门禁 party_room_1126_check 会把两边的数对一遍）。
 const TEX_CHAT := preload("res://assets/ui/room_parchment/chat.png")
 const TEX_START := preload("res://assets/ui/room_parchment/start.png")
-const TEX_FRIENDS_WIDE := preload("res://assets/ui/room_parchment/friends_wide.png")
+const LobbyFriendsPanel := preload("res://ui/components/LobbyFriendsPanel.gd")
 const CHAT_NO_BADGE := preload("res://scenes/menu/chat_no_badge.gdshader")
 const ChatInputBar := preload("res://ui/components/ChatInputBar.gd")
 const CHAT_POS := Vector2(80, 704)             # 聊天框（TEX_CHAT）
@@ -52,7 +52,7 @@ const ACTION_POS := Vector2(1300, 760)         # 开始匹配（TEX_START）
 const ACTION_SIZE := Vector2(270, 130)
 const NOTICE_POS := Vector2(1245, 668)         # 提示写在开始键正上方
 const NOTICE_SIZE := Vector2(380, 88)
-const FRIENDS_PANEL_POS := Vector2(1255, 180)  # 朋友列表（TEX_FRIENDS_WIDE）
+const FRIENDS_PANEL_POS := Vector2(1255, 180)  # 朋友列表（LobbyFriendsPanel）
 const FRIENDS_PANEL_SIZE := Vector2(345, 400)
 const FRIENDS_TITLE_POS := Vector2(1317, 228)
 const FRIENDS_TITLE_SIZE := Vector2(220, 35)
@@ -186,7 +186,7 @@ var _layout_sig := ""
 var _stage: Control
 var _seat_layer: Control
 var _friends_group: Control
-var _friends_panel: TextureRect
+var _friends_panel: Control
 var _friend_list: VBoxContainer
 var _pet_list: VBoxContainer
 var _pets_drawer: Panel
@@ -521,7 +521,7 @@ func _set_chat_enabled(enabled: bool) -> void:
 		_close_phrase_panel()
 
 
-# 11-26：朋友列表照自定义房间 —— 一直摆在右边的那块宽羊皮纸（TEX_FRIENDS_WIDE），
+# 11-26：朋友列表照自定义房间 —— 一直摆在右边的那块宽羊皮纸（LobbyFriendsPanel），
 # 列出全部好友（可邀请 → 对局中 → 离线），点一行弹好友卡片。
 # 原来的「好友 N 在线」键 + 三个快捷头像 + 点开才出来的抽屉都拿掉了。
 func _build_friends() -> void:
@@ -530,15 +530,13 @@ func _build_friends() -> void:
 	_friends_group.size = REF
 	_friends_group.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_right.add_child(_friends_group)
-	_friends_panel = TextureRect.new()
+	_friends_panel = LobbyFriendsPanel.new()
 	_friends_panel.name = "FriendsPanel"
-	_friends_panel.texture = TEX_FRIENDS_WIDE
-	_friends_panel.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_friends_panel.stretch_mode = TextureRect.STRETCH_SCALE
 	_friends_panel.position = FRIENDS_PANEL_POS
 	_friends_panel.size = FRIENDS_PANEL_SIZE
 	_friends_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_friends_group.add_child(_friends_panel)
+
 	var title := _label(_friends_group, _text("朋友列表", "Friends"), FRIENDS_TITLE_POS,
 		FRIENDS_TITLE_SIZE, 24, PARCH_SECTION)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

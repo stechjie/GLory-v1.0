@@ -78,9 +78,11 @@ func _case_same_numbers_as_custom_room() -> void:
 		"voice_buttons_same_as_custom", "自定义房间那两颗键也在 (522,779) / (608,779)")
 	# 同一套底图。
 	var src := FileAccess.get_file_as_string(LOBBY_SRC)
-	for art in ["room_parchment/chat.png", "room_parchment/start.png", "room_parchment/friends_wide.png"]:
+	for art in ["room_parchment/chat.png", "room_parchment/start.png"]:
 		_h.expect(src.contains(art) and custom.contains(art), "same_art_%s" % art.get_file().get_basename(),
 			"两个房间要用同一张底图：%s" % art)
+	_h.expect(src.contains("LobbyFriendsPanel.new()") and custom.contains("LobbyFriendsPanel.new()"),
+		"same_friends_component", "两个房间使用同一朋友面板绘制组件")
 	_h.expect(src.contains("ChatInputBar.new().present(self,"),
 		"typing_uses_input_bar", "打字走 ChatInputBar（贴屏幕顶的输入条），同自定义房间")
 	_h.expect(not src.contains("LineEdit.new()"),

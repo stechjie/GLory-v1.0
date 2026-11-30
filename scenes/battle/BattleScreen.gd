@@ -1080,9 +1080,9 @@ func _setup_view_toggle() -> void:
 			plate_box.content_margin_bottom = 7.0
 	_view_toggle_btn.custom_minimum_size = VIEW_TOGGLE_SIZE
 	_view_toggle_btn.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	_view_toggle_btn.offset_left = -16.0 - VIEW_TOGGLE_SIZE.x
+	_view_toggle_btn.offset_left = -16.0 - VOICE_BTN_SIZE.x * 0.5 - VIEW_TOGGLE_SIZE.x * 0.5
 	_view_toggle_btn.offset_top = VIEW_TOGGLE_TOP
-	_view_toggle_btn.offset_right = -16
+	_view_toggle_btn.offset_right = -16.0 - VOICE_BTN_SIZE.x * 0.5 + VIEW_TOGGLE_SIZE.x * 0.5
 	_view_toggle_btn.offset_bottom = VIEW_TOGGLE_TOP + VIEW_TOGGLE_SIZE.y
 	_view_toggle_btn.z_index = 100
 	_view_toggle_btn.pressed.connect(_on_view_toggle_pressed)
