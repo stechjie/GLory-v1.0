@@ -60,7 +60,6 @@ const PET_TIP_WIDTH := 620.0
 const PET_TIP_PAD := 16.0
 const PET_TIP_GAP := 6.0
 const PET_TIP_MIN_HEIGHT := 120.0
-const PET_TIP_MAX_HEIGHT := 420.0
 
 var _title_label: Label
 var _tab_row: HBoxContainer
@@ -366,8 +365,13 @@ func _build_pet_tip() -> void:
 	_pet_tip.visible = false
 	_pet_tip.custom_minimum_size = Vector2(PET_TIP_WIDTH, PET_TIP_MIN_HEIGHT)
 	_pet_tip.size = Vector2(PET_TIP_WIDTH, PET_TIP_MIN_HEIGHT)
-	_pet_tip.add_theme_stylebox_override("panel",
-		Kit.box("card", Vector4(PET_TIP_PAD + 6, PET_TIP_PAD + 8, PET_TIP_PAD + 6, PET_TIP_PAD)))
+	var tip_style := Kit.box("card")
+	# The frame's corners and leaves are larger than the old manual text padding.
+	tip_style.content_margin_left = maxf(PET_TIP_PAD, tip_style.texture_margin_left + 8.0)
+	tip_style.content_margin_top = maxf(PET_TIP_PAD, tip_style.texture_margin_top + 8.0)
+	tip_style.content_margin_right = maxf(PET_TIP_PAD, tip_style.texture_margin_right + 8.0)
+	tip_style.content_margin_bottom = maxf(PET_TIP_PAD, tip_style.texture_margin_bottom + 8.0)
+	_pet_tip.add_theme_stylebox_override("panel", tip_style)
 	_pet_tip_rows = []
 
 	var eyebrow := Label.new()
@@ -405,6 +409,8 @@ func _build_pet_tip() -> void:
 # 浮框里的一行：按加入顺序记下来，高度和位置由 _fit_pet_tip 统一摆。
 func _add_pet_tip_row(row: Control) -> void:
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if row is Label:
+		row.set_meta("pet_tip_font_size", row.get_theme_font_size("font_size"))
 	_pet_tip.add_child(row)
 	_pet_tip_rows.append(row)
 
@@ -458,13 +464,40 @@ func _hide_pet_tip() -> void:
 # 当前宽度重排，这个值立刻就是真的；不去读外层控件的 `get_combined_minimum_size()`，
 # 那个是缓存（见 _build_pet_tip 里的三个坑）。
 func _fit_pet_tip() -> void:
-	var inner := PET_TIP_WIDTH - PET_TIP_PAD * 2.0
-	var cursor := PET_TIP_PAD
+	var bounds := SafeArea.rect()
+	if bounds.size.x <= 0.0 or bounds.size.y <= 0.0:
+		bounds = get_viewport_rect()
+	var width := minf(PET_TIP_WIDTH, maxf(180.0, bounds.size.x - 24.0))
+	_pet_tip.custom_minimum_size.x = width
+	var style := _pet_tip.get_theme_stylebox("panel")
+	var pad := Vector4(style.get_content_margin(SIDE_LEFT), style.get_content_margin(SIDE_TOP),
+		style.get_content_margin(SIDE_RIGHT), style.get_content_margin(SIDE_BOTTOM))
+	for row in _pet_tip_rows:
+		if row is Label:
+			row.add_theme_font_size_override("font_size", int(row.get_meta("pet_tip_font_size")))
+	var desired := _layout_pet_tip_rows(width, pad)
+	# Normal descriptions grow the frame; only unusually short viewports reduce font size.
+	for attempt in range(16):
+		if desired <= bounds.size.y - 24.0:
+			break
+		var changed := false
+		for row in _pet_tip_rows:
+			if row is Label and row.get_theme_font_size("font_size") > 10:
+				row.add_theme_font_size_override("font_size", row.get_theme_font_size("font_size") - 1)
+				changed = true
+		if not changed:
+			break
+		desired = _layout_pet_tip_rows(width, pad)
+	_pet_tip.size = Vector2(width, maxf(PET_TIP_MIN_HEIGHT, desired))
+
+func _layout_pet_tip_rows(width: float, pad: Vector4) -> float:
+	var inner := maxf(1.0, width - pad.x - pad.z)
+	var cursor := pad.y
 	var first := true
 	for row in _pet_tip_rows:
 		if row == null or not is_instance_valid(row):
 			continue
-		row.size.x = inner          # 先定宽，下面量到的高度才是按这个宽度换行的
+		row.size.x = inner
 		if not row.visible:
 			continue
 		if not first:
@@ -472,26 +505,26 @@ func _fit_pet_tip() -> void:
 		first = false
 		var row_height := row.get_minimum_size().y
 		row.size = Vector2(inner, row_height)
-		row.position = Vector2(PET_TIP_PAD, cursor)
+		row.position = Vector2(pad.x, cursor)
 		cursor += row_height
-	_pet_tip.size = Vector2(PET_TIP_WIDTH,
-		clampf(cursor + PET_TIP_PAD, PET_TIP_MIN_HEIGHT, PET_TIP_MAX_HEIGHT))
-
-
+	return cursor + pad.w
 # 贴着被点的模型放：优先放它下面，下面放不下就翻到上面，最后一律夹回屏内
 #（圆角屏的安全区、窄屏都不至于把它顶出画面）。
 func _place_pet_tip(art: Control) -> void:
-	var view := get_viewport_rect().size
+	var bounds := SafeArea.rect()
+	if bounds.size.x <= 0.0 or bounds.size.y <= 0.0:
+		bounds = get_viewport_rect()
+	var view := bounds.end
 	var tip_size := _pet_tip.size
-	var pos := Vector2((view.x - tip_size.x) * 0.5, (view.y - tip_size.y) * 0.5)
+	var pos := bounds.get_center() - tip_size * 0.5
 	if art != null and is_instance_valid(art) and art.is_inside_tree():
 		var rect := art.get_global_rect()
 		pos.x = rect.get_center().x - tip_size.x * 0.5
 		pos.y = rect.position.y + rect.size.y + 10.0
 		if pos.y + tip_size.y > view.y - 12.0:
 			pos.y = rect.position.y - tip_size.y - 10.0
-	pos.x = clampf(pos.x, 12.0, maxf(12.0, view.x - tip_size.x - 12.0))
-	pos.y = clampf(pos.y, 12.0, maxf(12.0, view.y - tip_size.y - 12.0))
+	pos.x = clampf(pos.x, bounds.position.x + 12.0, maxf(bounds.position.x + 12.0, view.x - tip_size.x - 12.0))
+	pos.y = clampf(pos.y, bounds.position.y + 12.0, maxf(bounds.position.y + 12.0, view.y - tip_size.y - 12.0))
 	_pet_tip.global_position = pos
 
 
@@ -612,17 +645,10 @@ func _build_card(pet_id: String, starter_mode: bool) -> Control:
 	var effect_lbl := Label.new()
 	effect_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	effect_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	effect_lbl.max_lines_visible = 2
-	effect_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	effect_lbl.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	effect_lbl.add_theme_font_size_override("font_size", Tokens.FONT_MIN_READABLE)
 	effect_lbl.add_theme_color_override("font_color", Kit.INK)
-	if pet_id == "pet_tiger":
-		var growth := roundi(PetService.tier1_growth_rate(pet_id) * 100.0)
-		var summary := ("Per star-up, Tier 1:\nHP, ATK, DEF +%d%%" if UnitDetailFormat.is_en()
-			else "每次升星：一阶棋子\n生命、攻击、防御 +%d%%")
-		effect_lbl.text = summary % growth
-	else:
-		effect_lbl.text = PetService.effect_text(pet_id)
+	effect_lbl.text = PetService.card_summary_text(pet_id)
 	content.add_child(effect_lbl)
 	return card
 

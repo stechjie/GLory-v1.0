@@ -590,13 +590,20 @@ func _pet_skill_button(pet_id: String, portrait_size: Vector2) -> Button:
 	return button
 
 
+func _on_pet_skill_input(event: InputEvent, pet_id: String, source: Control) -> void:
+	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed):
+		source.accept_event()
+		_show_pet_skill(pet_id)
+
+
 func _show_pet_skill(pet_id: String) -> void:
 	var detail := PetService.skill_detail_text(pet_id)
 	if detail.is_empty():
-		return
+		detail = PetService.effect_text(pet_id)
+	var summary := PetService.card_summary_text(pet_id)
 	DialogService.info({
 		"title": PetService.display_name(pet_id),
-		"body": detail,
+		"body": summary if detail == summary else summary + "\n\n" + detail,
 		"confirm_text": _t("知道了", "Got it"),
 		"owner": self,
 	})
@@ -1089,15 +1096,17 @@ func _card(item: Dictionary) -> Control:
 	info_col.add_child(name_label)
 	if str(item.get("kind", "")) == "pet":
 		var effect := Label.new()
-		effect.text = PetService.effect_text(grants)
-		effect.tooltip_text = PetService.skill_detail_text(grants)
+		effect.name = "PetSummary"
+		effect.text = PetService.card_summary_text(grants)
 		effect.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		# 召唤宠物的效果文字比金币宠物长（猴子那条一行放不下）：截断，全文在悬停提示和召唤面板里
-		effect.clip_text = true
-		effect.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		# Share preparation summaries and wrap without hiding any skill text.
+		effect.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		effect.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 		effect.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
 		effect.add_theme_color_override("font_color", GOOD_COLOR)
-		effect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		effect.mouse_filter = Control.MOUSE_FILTER_STOP
+		effect.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		effect.gui_input.connect(_on_pet_skill_input.bind(grants, effect))
 		info_col.add_child(effect)
 
 	var price_row := HBoxContainer.new()
@@ -1191,6 +1200,11 @@ func _preview_stage(item: Dictionary, owned: bool, preview_size: Vector2) -> Con
 	var stage := Control.new()
 	stage.custom_minimum_size = Vector2(preview_size.x, preview_size.y + 8.0)
 	stage.mouse_filter = Control.MOUSE_FILTER_PASS
+	if str(item.get("kind", "")) == "pet":
+		stage.name = "PetSkillPreview"
+		stage.mouse_filter = Control.MOUSE_FILTER_STOP
+		stage.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		stage.gui_input.connect(_on_pet_skill_input.bind(str(item.get("grants", "")), stage))
 
 	var well := PanelContainer.new()
 	well.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)

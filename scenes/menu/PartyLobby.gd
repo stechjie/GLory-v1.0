@@ -1,5 +1,7 @@
 extends Control
 
+const RoomLocaleText := preload("res://ui/components/RoomLocaleText.gd")
+
 signal back_requested
 signal queue_started(mode: String, host: bool)
 # ★★ 10.07h 第 9(6) 条：队里**任意成员**取消了排队 → Main 要关掉「匹配中」弹窗。
@@ -39,6 +41,8 @@ const CHAT_POS := Vector2(80, 704)             # 聊天框（TEX_CHAT）
 const CHAT_SIZE := Vector2(430, 210)
 const CHAT_TEXT_X := 143.0                     # 纸面内可写字的范围（避开四个卷角）
 const CHAT_TEXT_W := 309.0
+# Keep message glyphs clear of the leaf/scroll ornaments at both upper corners.
+const CHAT_MESSAGE_INSET := 40
 const CHAT_FIRST_LINE_Y := 757.0
 const CHAT_LINES := 3                          # 不滚动时看得到几行
 const CHAT_LINE_H := 26.0
@@ -305,7 +309,12 @@ func _ready() -> void:
 		add_child(friends_timer)
 
 
+	LocaleManager.locale_changed.connect(_on_room_locale_changed)
+
+
 func _exit_tree() -> void:
+	if LocaleManager.locale_changed.is_connected(_on_room_locale_changed):
+		LocaleManager.locale_changed.disconnect(_on_room_locale_changed)
 	MUSIC_SERVICE.clear_talk_probe()
 	if SafeArea.changed.is_connected(_layout):
 		SafeArea.changed.disconnect(_layout)
@@ -339,7 +348,7 @@ func _build() -> void:
 	_right = _make_group("RightEdge")
 	_overlay = _make_group("Overlay")
 
-	var back := _button(_left, "‹  " + _text("返回", "Back"), Vector2(43, 30), BACK_SIZE)
+	var back := _localized_button(_left, "‹  返回", "‹  Back", Vector2(43, 30), BACK_SIZE)
 	_style_paper_button(back, false)
 	back.pressed.connect(_leave)
 	_mode_button = _button(_canvas, "", Vector2(621, 27), Vector2(430, 94))
@@ -350,14 +359,14 @@ func _build() -> void:
 	_mode_hint.add_theme_constant_override("outline_size", 3)
 	_update_mode_display(_initial_mode)
 	# 11-26：「宠物」键改成**换自己的出战宠物**（原来是房主勾选「展示哪几只」），所以队员也看得到。
-	_pet_toggle = _button(_right, _text("宠物", "PETS"), Vector2(1325, 38), TOP_BTN_SIZE)
+	_pet_toggle = _localized_button(_right, "宠物", "PETS", Vector2(1325, 38), TOP_BTN_SIZE)
 	_style_paper_button(_pet_toggle, false)
 	_pet_toggle.name = "PetButton"
 	_pet_toggle.pressed.connect(_toggle_pets_drawer)
 	# 10.11 第 2 条：右上角那颗键从「静音 / 已静音」改成「设定」（同自定义房间
 	# Team3v3Lobby._build_settings_button）。位置 / 尺寸 / 纸纹样式全部照旧，只换文案与动作 ——
 	# 静音没丢：设置页里的「背景音乐」就是同一个开关，还多控了音效与画质。
-	_settings_button = _button(_right, _text("设定", "Settings"), Vector2(1475, 38), TOP_BTN_SIZE)
+	_settings_button = _localized_button(_right, "设定", "Settings", Vector2(1475, 38), TOP_BTN_SIZE)
 	_style_paper_button(_settings_button, false)
 	_settings_button.name = "SettingsButton"
 	_settings_button.pressed.connect(_open_settings)
@@ -384,7 +393,7 @@ func _build() -> void:
 	_notice.add_theme_constant_override("outline_size", 4)
 	_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# 11-26：开始键换成自定义房间那块木牌（TEX_START），位置 / 大小也照那边（右下角）。
-	_action = _button(_right, _text("开始匹配", "START MATCH"), ACTION_POS, ACTION_SIZE)
+	_action = _localized_button(_right, "开始匹配", "START MATCH", ACTION_POS, ACTION_SIZE)
 	_action.name = "StartButton"
 	_action.pressed.connect(_act)
 
@@ -393,7 +402,7 @@ func _build() -> void:
 	_pets_drawer.name = "PetsDrawer"
 	# 面板要吃掉点击：它底下就是朋友列表，漏下去会点到好友。
 	_pets_drawer.mouse_filter = Control.MOUSE_FILTER_STOP
-	_label(_pets_drawer, _text("出战宠物", "ACTIVE PET"), Vector2(21, 15), Vector2(241, 38), 25, Color("425331"))
+	_localized_label(_pets_drawer, "出战宠物", "ACTIVE PET", Vector2(21, 15), Vector2(241, 38), 25, Color("425331"))
 	var close_pets := _button(_pets_drawer, "×", Vector2(286, 14), Vector2(38, 37))
 	_style_paper_button(close_pets, false)
 	close_pets.pressed.connect(_toggle_pets_drawer)
@@ -483,9 +492,15 @@ func _build_chat() -> void:
 	_chat_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	_chat_group.add_child(_chat_scroll)
 	_chat_list = VBoxContainer.new()
-	_chat_list.custom_minimum_size.x = CHAT_TEXT_W
+	_chat_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_list.add_theme_constant_override("separation", 0)
-	_chat_scroll.add_child(_chat_list)
+	var padding := MarginContainer.new()
+	padding.name = "ChatMessagePadding"
+	padding.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	padding.add_theme_constant_override("margin_left", CHAT_MESSAGE_INSET)
+	padding.add_theme_constant_override("margin_right", CHAT_MESSAGE_INSET)
+	_chat_scroll.add_child(padding)
+	padding.add_child(_chat_list)
 	_phrase_button = _chat_entry(_text("＋ 快捷短语", "＋ Quick chat"),
 		Vector2(CHAT_TEXT_X, CHAT_ENTRY_Y), Vector2(CHAT_ENTRY_SPLIT, 40))
 	_phrase_button.name = "PhraseEntry"
@@ -537,7 +552,7 @@ func _build_friends() -> void:
 	_friends_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_friends_group.add_child(_friends_panel)
 
-	var title := _label(_friends_group, _text("朋友列表", "Friends"), FRIENDS_TITLE_POS,
+	var title := _localized_label(_friends_group, "朋友列表", "Friends", FRIENDS_TITLE_POS,
 		FRIENDS_TITLE_SIZE, 24, PARCH_SECTION)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -638,6 +653,10 @@ func _apply(next: Dictionary) -> void:
 	_local_only = false
 	_load_error = ""
 	_room = next
+	_render_room(true)
+
+
+func _render_room(update_session: bool) -> void:
 	_set_chat_enabled(true)
 	if _voice_speaker != null:
 		_voice_speaker.disabled = _local_only
@@ -656,7 +675,7 @@ func _apply(next: Dictionary) -> void:
 	_render_pets()
 	_render_friends()
 	_sync_stage()
-	if _preview == "":
+	if update_session and _preview == "":
 		_party_voice.configure(_room)
 	var members: Array = _room.get("members", [])
 	if host:
@@ -679,20 +698,20 @@ func _apply(next: Dictionary) -> void:
 		_action.text = _text("取消准备" if ready else "准备", "CANCEL READY" if ready else "READY")
 		_action.disabled = bool(_room.get("queued", false))
 		_notice.text = _text("等待房主开始", "Waiting for host") if ready else ""
-	if bool(_room.get("queued", false)) and not _queue_opened and _preview == "":
+	if update_session and bool(_room.get("queued", false)) and not _queue_opened and _preview == "":
 		_queue_opened = true
 		# ★★ 10.07i 第 9(6) 条：进队那一刻把闩立上。它**不随 queued=false 落**，
 		#    必须活到 `match idle` 到达，否则取消提示又会被顺序问题吃掉。
 		_party_queue_active = true
 		queue_started.emit(mode, host)
-	elif not bool(_room.get("queued", false)):
+	elif update_session and not bool(_room.get("queued", false)):
 		# 注意：这里只清 `_queue_opened`，**不动** `_party_queue_active` ——
 		# 那一位的语义是「我这次排队还没收尾」，收尾在 `match idle` 那一段。
 		_queue_opened = false
 	if _queue_ban_deadline >= 0:
 		_notice.text = AccountManager.queue_ban_text(_queue_ban_deadline)
 	elif _sticky_notice != "":
-		_notice.text = _sticky_notice
+		_notice.text = AccountManager.localized_error(_sticky_notice)
 	_style_action()
 	_update_start_pulse(host and not _action.disabled)
 	# 语音面板开着时队伍成员变了（有人进出、被踢）：按新名单重建。
@@ -874,8 +893,7 @@ func _render_friends() -> void:
 			_friend_list.add_child(_friend_row(friend, bucket))
 	if _friends.is_empty():
 		# 10.19：空状态告诉玩家下一步。暂无站内「加好友」入口，先只写提示。
-		var empty := _label(_friend_list, _text("还没有好友\n加好友后，就能在这里邀请组队",
-			"No friends yet\nAdd friends to invite them here"),
+		var empty := _localized_label(_friend_list, "还没有好友\n加好友后，就能在这里邀请组队", "No friends yet\nAdd friends to invite them here",
 			Vector2.ZERO, Vector2(FRIENDS_LIST_SIZE.x - 12.0, 110), 16, FRIEND_OFFLINE_COLOR)
 		empty.custom_minimum_size = Vector2(FRIENDS_LIST_SIZE.x - 12.0, 110)
 		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1049,7 +1067,8 @@ func _refresh_friend_card() -> void:
 		_card_code = ""
 		_card_invite_btn = null
 		return
-	if _card_invite_btn.text == _text("已邀请", "Invited"):
+	if _card_invite_btn.text == _text("已邀请", "Invited") or _card_invite_btn.get_meta("room_locale_pair", []) == ["已邀请", "Invited"]:
+		LobbyPopover.set_card_invite(_card_invite_btn, _text("已邀请", "Invited"), false)
 		return
 	var state := _friend_invite_state(friend)
 	LobbyPopover.set_card_invite(_card_invite_btn, str(state.text), bool(state.enabled))
@@ -1191,13 +1210,14 @@ func _sync_stage() -> void:
 # 内容没变就不重建 —— 房间快照 7 秒来一次，每次都重建的话，玩家往上翻着看就被拽回底部。
 func _render_chat() -> void:
 	var messages: Array = _room.get("messages", [])
-	var sig := "%d:%d" % [messages.size(), messages.hash()]
+	var sig := "%s:%d:%d" % [LocaleManager.get_locale(), messages.size(), messages.hash()]
 	if sig == _chat_sig and _chat_list.get_child_count() > 0:
 		return
 	_chat_sig = sig
 	_clear_children(_chat_list)
 	if messages.is_empty():
 		var hint := _chat_line(_text("还没有人说话", "No messages yet"))
+		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		hint.add_theme_color_override("font_color", Color(Tokens.CHAT_INK, 0.55))
 		_chat_list.add_child(hint)
 		return
@@ -1213,7 +1233,8 @@ func _render_chat() -> void:
 func _chat_line(value: String) -> Label:
 	var line := Label.new()
 	line.text = value
-	line.custom_minimum_size.x = CHAT_TEXT_W
+	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.custom_minimum_size.y = CHAT_LINE_H
 	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	line.add_theme_font_size_override("font_size", CHAT_FONT)
 	line.add_theme_color_override("font_color", Tokens.CHAT_INK)
@@ -1923,7 +1944,7 @@ func _toggle_phrase_panel() -> void:
 	_phrase_panel = _frame_panel(_left,
 		Vector2(CHAT_POS.x, CHAT_POS.y - panel_size.y - 8.0), panel_size, "card")
 	_phrase_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_title_label(_phrase_panel, _text("快捷短语", "QUICK CHAT"), Vector2(22, 13), Vector2(200, 27), 16)
+	_localized_title_label(_phrase_panel, "快捷短语", "QUICK CHAT", Vector2(22, 13), Vector2(200, 27), 16)
 	var index := 0
 	for group in ChatPhrases.GROUP_ORDER:
 		for phrase_id in ChatPhrases.ids_in_group(str(group)):
@@ -1933,7 +1954,8 @@ func _toggle_phrase_panel() -> void:
 			var choice := _button(_phrase_panel, text, pos, PHRASE_BTN_SIZE)
 			_style_paper_button(choice, false)
 			choice.add_theme_font_size_override("font_size", PHRASE_BTN_FONT)
-			choice.pressed.connect(_send_phrase.bind(text))
+			choice.set_meta("room_phrase_id", int(phrase_id))
+			choice.pressed.connect(_send_phrase_id.bind(int(phrase_id)))
 			index += 1
 
 
@@ -2023,7 +2045,7 @@ func _open_voice_panel() -> void:
 	var height := 124.0 + 56.0 * float(maxi(1, others.size()))
 	_voice_panel = _paper_panel(_overlay, Vector2((REF.x - 380.0) * 0.5, 250), Vector2(380, height), 0.97)
 	_voice_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_label(_voice_panel, _text("队伍语音", "PARTY VOICE"), Vector2(20, 14), Vector2(280, 36), 24, Color("425331"))
+	_localized_label(_voice_panel, "队伍语音", "PARTY VOICE", Vector2(20, 14), Vector2(280, 36), 24, Color("425331"))
 	var close := _button(_voice_panel, "×", Vector2(326, 14), Vector2(38, 38))
 	_style_paper_button(close, false)
 	close.pressed.connect(_close_voice_panel)
@@ -2031,7 +2053,7 @@ func _open_voice_panel() -> void:
 	_voice_panel_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_voice_panel_rows.clear()
 	if others.is_empty():
-		_label(_voice_panel, _text("暂时没有队友", "No teammates yet"), Vector2(20, 116), Vector2(340, 40), 19, Color("6f7a60"))
+		_localized_label(_voice_panel, "暂时没有队友", "No teammates yet", Vector2(20, 116), Vector2(340, 40), 19, Color("6f7a60"))
 	var y := 112.0
 	for entry in others:
 		var code := str(entry.get("friend_code", ""))
@@ -2363,3 +2385,37 @@ func _refresh_voice_status() -> void:
 	var error := str(_party_voice.last_error())
 	_voice_status.text = "" if error.is_empty() else _text("队伍语音暂不可用", "Party voice unavailable")
 	_voice_status.accessibility_description = error
+
+
+func _localized_label(parent: Control, zh: String, en: String, pos: Vector2, dimensions: Vector2, font_size: int, color: Color) -> Label:
+	return RoomLocaleText.bind(_label(parent, _text(zh, en), pos, dimensions, font_size, color), zh, en) as Label
+
+func _localized_title_label(parent: Control, zh: String, en: String, pos: Vector2, dimensions: Vector2, font_size: int) -> Label:
+	return RoomLocaleText.bind(_title_label(parent, _text(zh, en), pos, dimensions, font_size), zh, en) as Label
+
+func _localized_button(parent: Control, zh: String, en: String, pos: Vector2, dimensions: Vector2) -> Button:
+	return RoomLocaleText.bind(_button(parent, _text(zh, en), pos, dimensions), zh, en) as Button
+
+func _on_room_locale_changed(_locale: String) -> void:
+	if not is_node_ready():
+		return
+	_friends_sig = ""
+	if not _room.is_empty():
+		_render_room(false)
+	else:
+		_render_friends()
+	_refresh_voice_icons()
+	_refresh_voice_status()
+	if is_instance_valid(_phrase_panel):
+		for child in _phrase_panel.get_children():
+			if child is Button and child.has_meta("room_phrase_id"):
+				child.text = ChatPhrases.text(int(child.get_meta("room_phrase_id")))
+	if _preview == "tutorial":
+		_action.text = _text("匹配 AI", "MATCH AI")
+		_action.disabled = true
+		_mode_button.disabled = false
+		_notice.text = _text("点击青苗，开始第一次教学", "Choose Seedling for your first lesson")
+
+
+func _send_phrase_id(phrase_id: int) -> void:
+	_send_phrase(ChatPhrases.text(phrase_id))

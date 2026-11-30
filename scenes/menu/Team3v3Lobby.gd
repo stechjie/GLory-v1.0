@@ -1,8 +1,23 @@
 extends Control
 
+const RoomLocaleText := preload("res://ui/components/RoomLocaleText.gd")
+
 signal start_requested
 signal back_requested
 signal selftest_requested
+
+
+class SeatHitButton:
+	extends Button
+	var circle_only := false
+	func _has_point(point: Vector2) -> bool:
+		if size.x <= 0.0 or size.y <= 0.0:
+			return false
+		var uv := point / size
+		if not circle_only:
+			return Rect2(Vector2.ZERO, Vector2(182.0 / 184.0, 125.0 / 175.0)).has_point(uv)
+		var distance := (uv - Vector2(197.0 / 400.0, 159.0 / 376.0)) / Vector2(147.0 / 400.0, 147.0 / 376.0)
+		return distance.length_squared() <= 1.0
 
 const REF_SIZE := Vector2(1672.0, 941.0)
 # 在线状态推送的事件名。必须和 backend/app/presence.py 的 PRESENCE_EVENT 一致。
@@ -81,9 +96,9 @@ var _friends_loading := false
 #      [查看资料] [邀请] [私聊] 排在同一排（LobbyPopover.open_friend_card）。
 #   3. 私聊 = 在房间上面叠一层完整私聊界面（LobbyPopover.open_private_chat）。
 #
-# 好友面板使用现有原图九宫格，不依赖未交付的宽版衍生图片。
+# 好友面板使用横向三段绘制，按新版手机版保留宽面板比例。
 const LobbyFriendsPanel := preload("res://ui/components/LobbyFriendsPanel.gd")
-# 右缘从 1570 挪到 1600、左缘往左长到 1255：右上座位（C）的名牌右缘在 1209，两边留 46。
+# 按新版手机版截图使用 345×400；标题和列表均限定在纸面内。
 const FRIENDS_PANEL_POS := Vector2(1255, 180)
 const FRIENDS_PANEL_SIZE := Vector2(345, 400)
 const FRIENDS_TITLE_POS := Vector2(1317, 228)
@@ -667,6 +682,7 @@ var _local_slot := 0
 var _placed: Array[Dictionary] = []
 var _slot_name_lbls: Array = []
 var _slot_status_lbls: Array = []
+var _slot_hit_btns: Array = []
 var _slot_x_btns: Array = []
 var _slot_ai_btns: Array = []
 # AI 座位上的难度按钮（人人看得到，房主点开选一档；协议 48）。
@@ -742,6 +758,7 @@ func _ready() -> void:
 	_setup_asset_loader()
 	_layout()
 	_start_menu_music()
+	LocaleManager.locale_changed.connect(_on_room_locale_changed)
 
 # --- 开局资源预载 --------------------------------------------------------------
 #
@@ -814,6 +831,8 @@ func _notification(what: int) -> void:
 		_layout()
 
 func _exit_tree() -> void:
+	if LocaleManager.locale_changed.is_connected(_on_room_locale_changed):
+		LocaleManager.locale_changed.disconnect(_on_room_locale_changed)
 	if RealtimeService.message_received.is_connected(_on_presence_push):
 		RealtimeService.message_received.disconnect(_on_presence_push)
 	if SafeArea.changed.is_connected(_layout):
@@ -894,17 +913,17 @@ func _build() -> void:
 	_add_hit(Vector2(80, 35), Vector2(143, 83), _on_back_pressed, "left", "hit_back")
 	_room_title_plate = _add_texture(TEX_TITLE, Vector2(599, 17), Vector2(475, 166))
 	_room_title_plate.name = "RoomTitlePlate"
-	_add_room_title_line(_room_text("自定义房间", "CUSTOM GAME"), 53, 28, 22, PARCH_SECTION)
+	_add_localized_room_title_line("自定义房间", "CUSTOM GAME", 53, 28, 22, PARCH_SECTION)
 	_room_id_lbl = _add_room_title_line("", 83, 24, 16, PARCH_INK)
 	_start_status_lbl = _add_room_title_line("", 106, 24, 15, PARCH_INK)
-	# 右侧朋友列表：锚定屏幕右边（edge="right"）。11-26 起宽 345（原 230），见 FRIENDS_PANEL_POS。
+	# 右侧朋友列表：锚定屏幕右边（edge="right"）。与新版手机版截图一致的宽面板，见 FRIENDS_PANEL_POS。
 	_friends_panel = LobbyFriendsPanel.new()
 	_friends_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_friends_panel)
 	_track(_friends_panel, FRIENDS_PANEL_POS, FRIENDS_PANEL_SIZE, 0, "right")
 	_friends_panel.name = "FriendsPanel"
 
-	_add_label(_room_text("朋友列表", "Friends"), FRIENDS_TITLE_POS, FRIENDS_TITLE_SIZE, 24,
+	_add_localized_label("朋友列表", "Friends", FRIENDS_TITLE_POS, FRIENDS_TITLE_SIZE, 24,
 		PARCH_SECTION, "right", false)
 	var friends_scroll := TouchScrollContainer.new()
 	friends_scroll.name = "FriendsScroll"
@@ -923,6 +942,7 @@ func _build() -> void:
 
 	_slot_name_lbls.resize(6)
 	_slot_status_lbls.resize(6)
+	_slot_hit_btns.resize(6)
 	_slot_x_btns.resize(6)
 	_slot_ai_btns.resize(6)
 	_slot_level_btns.resize(6)
@@ -1038,8 +1058,17 @@ func _build_slot(index: int) -> void:
 	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	plate.visible = false
 	_slot_plates[index] = plate
-	_add_hit(pos + Vector2(0, 0), Vector2(182, 125), _on_slot_pressed.bind(index),
-		"", "hit_slot_%s" % SLOT_LABELS[index])
+	var seat_hit := SeatHitButton.new()
+	seat_hit.flat = true
+	seat_hit.focus_mode = Control.FOCUS_NONE
+	seat_hit.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	seat_hit.modulate.a = 0.0
+	seat_hit.name = "hit_slot_%s" % SLOT_LABELS[index]
+	seat_hit.pressed.connect(_on_slot_pressed.bind(index))
+	add_child(seat_hit)
+	_track(seat_hit, pos, SLOT_SIZE)
+	_slot_hit_btns[index] = seat_hit
+
 	var name_pos := Vector2(pos.x - 10, pos.y - 46) if index < 3 else Vector2(pos.x - 10, pos.y + SLOT_SIZE.y + 4)
 	_slot_name_lbls[index] = _add_label("", name_pos, Vector2(SLOT_SIZE.x + 20, 36), 28,
 		Tokens.TEXT_PRIMARY, "", true)
@@ -1059,6 +1088,9 @@ func _build_slot(index: int) -> void:
 	_slot_level_btns[index] = level_btn
 
 func _on_slot_pressed(index: int) -> void:
+	if str(_states()[index]) == "dummy":
+		_on_slot_level(index)
+		return
 	# 观战者点空位 = 坐下（只在大厅阶段，服务器也只在大厅收入座）。
 	if _spectating() and str(_states()[index]) == "empty":
 		_spectator_take_seat(index)
@@ -1095,7 +1127,7 @@ func _on_slot_ai(index: int) -> void:
 	if not _is_host_seat() or index == _my_slot():
 		return
 	var state := str(_states()[index])
-	if state != "empty" and state != "dummy":
+	if state != "empty":
 		return
 	_toggle_dummy(index)
 
@@ -1113,7 +1145,7 @@ func _on_slot_level(index: int) -> void:
 	var current := _ai_level_of(index)
 	var items: Array = []
 	for level in range(BotProfile.MIN_LEVEL, BotProfile.MAX_LEVEL + 1):
-		items.append({"text": _ai_level_name(level), "value": level, "selected": level == current})
+		items.append({"text": _ai_level_name(level), "value": level, "selected": level == current, "locale_pair": _ai_level_names(level)})
 	var pushed := LobbyPopover.open_choice_list(self, AI_LEVEL_MODAL_ID, level_btn.get_global_rect(),
 		_layout_scale, items, _set_slot_level.bind(index), index >= 3, AI_LEVEL_LIST_W)
 	if not pushed.is_empty():
@@ -1157,17 +1189,13 @@ func _ai_level_of(index: int) -> int:
 		return BotProfile.default_level()
 	return clampi(int(level), BotProfile.MIN_LEVEL, BotProfile.MAX_LEVEL)
 
+func _ai_level_names(level: int) -> Array:
+	return {1: ["新手", "Beginner"], 2: ["简单", "Easy"], 4: ["困难", "Hard"], 5: ["大师", "Master"]}.get(level, ["普通", "Normal"])
+
 func _ai_level_name(level: int) -> String:
-	match level:
-		1:
-			return _room_text("新手", "Beginner")
-		2:
-			return _room_text("简单", "Easy")
-		4:
-			return _room_text("困难", "Hard")
-		5:
-			return _room_text("大师", "Master")
-	return _room_text("普通", "Normal")
+	var pair := _ai_level_names(level)
+	return _room_text(pair[0], pair[1])
+
 
 func _on_slot_x(index: int) -> void:
 	if not _is_host_seat() or index == _my_slot():
@@ -1282,8 +1310,9 @@ func _refresh() -> void:
 			_:
 				status_lbl.text = _room_text("空位", "Empty")
 		x_btn.visible = is_host_seat and i != my_slot and state != "empty"
-		ai_btn.visible = is_host_seat and i != my_slot and (state == "empty" or state == "dummy")
-		ai_btn.text = "- AI" if state == "dummy" else "+ AI"
+		ai_btn.visible = is_host_seat and i != my_slot and state == "empty"
+		ai_btn.text = "+ AI"
+		_slot_hit_btns[i].circle_only = state == "dummy"
 		# AI 难度：所有人都看得到；只有房主能点（其他人看到的是同样样式的、点不动的按钮）。
 		var level_btn: Button = _slot_level_btns[i]
 		level_btn.visible = state == "dummy"
@@ -1780,12 +1809,12 @@ var _type_btn_label: Label = null
 
 func _build_chat_box() -> void:
 	# 消息直接在原聊天框内滚动，不再弹出独立记录面板。
-	_phrase_btn_label = _add_label(_room_text("＋ 快捷短语", "＋ Quick chat"),
+	_phrase_btn_label = _add_localized_label("＋ 快捷短语", "＋ Quick chat",
 		Vector2(CHAT_TEXT_X, CHAT_ENTRY_Y), Vector2(CHAT_ENTRY_SPLIT, 40), 20, Tokens.CHAT_INK, "left")
 	_phrase_btn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_add_hit(Vector2(CHAT_TEXT_X, CHAT_ENTRY_Y), Vector2(CHAT_ENTRY_SPLIT, 40), _toggle_phrase_panel,
 		"left", "hit_chat_phrase")
-	_type_btn_label = _add_label(_room_text("＋ 打字", "＋ Type"),
+	_type_btn_label = _add_localized_label("＋ 打字", "＋ Type",
 		Vector2(CHAT_TEXT_X + CHAT_ENTRY_SPLIT, CHAT_ENTRY_Y),
 		Vector2(CHAT_TEXT_W - CHAT_ENTRY_SPLIT, 40), 20, Tokens.CHAT_INK, "left")
 	_type_btn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1873,6 +1902,7 @@ var _settings_button: Button = null
 func _build_settings_button() -> void:
 	var settings_btn := PrepWidgets.make_menu_button(_room_text("设定", "Settings"),
 		MENU_BTN_SIZE, MENU_BTN_FONT, _open_settings)
+	RoomLocaleText.bind(settings_btn, "设定", "Settings")
 	_settings_button = settings_btn
 	settings_btn.name = "SettingsButton"
 	Kit.style_plate(settings_btn, false)
@@ -1940,6 +1970,7 @@ func _build_phrase_panel() -> void:
 				float(index % PHRASE_COLUMNS) * PHRASE_BTN_STEP.x,
 				float(index / PHRASE_COLUMNS) * PHRASE_BTN_STEP.y),
 				PHRASE_BTN_SIZE, PHRASE_BTN_FONT, "left")
+			btn.set_meta("phrase_id", int(phrase_id))
 			_phrase_buttons.append(btn)
 			index += 1
 
@@ -2330,3 +2361,24 @@ func _on_back_pressed() -> void:
 	if _spectating():
 		NetworkService.spectate_request_leave()
 	back_requested.emit()
+
+
+func _add_localized_label(zh: String, en: String, pos: Vector2, dimensions: Vector2, font_size: int, color := Color(0.47, 0.28, 0.08), edge := "", scene_text := false) -> Label:
+	return RoomLocaleText.bind(_add_label(_room_text(zh, en), pos, dimensions, font_size, color, edge, scene_text), zh, en) as Label
+
+func _add_localized_room_title_line(zh: String, en: String, top: float, height: float, font_size: int, color: Color) -> Label:
+	return RoomLocaleText.bind(_add_room_title_line(_room_text(zh, en), top, height, font_size, color), zh, en) as Label
+
+func _on_room_locale_changed(_locale: String) -> void:
+	if not is_node_ready():
+		return
+	_refresh()
+	_friends_sig = ""
+	_render_online_friends(_friends)
+	if _record_list != null:
+		_render_record()
+	_selftest_btn.text = _room_text("自测开始", "Self-Test")
+	for button in _phrase_buttons:
+		button.text = ChatPhrases.text(int(button.get_meta("phrase_id", 0)))
+	if _voice_controls != null:
+		_voice_controls.refresh()

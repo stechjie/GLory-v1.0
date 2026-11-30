@@ -75,6 +75,16 @@ static func effect_text(pet_id: String) -> String:
 		return fmt
 	return fmt % pct
 
+# Compact card text shared by preparation and shop; full rules stay in the detail popup.
+static func card_summary_text(pet_id: String) -> String:
+	var english := LocaleManager.get_locale().begins_with("en")
+	if pet_id == "pet_monkey":
+		return "First buy each round: chance of a free copy" if english else "每回合首次买棋子：几率免费复制 1 枚"
+	if pet_id == "pet_tiger":
+		var growth := roundi(tier1_growth_rate(pet_id) * 100.0)
+		return ("Per star-up, Tier 1:\nHP, ATK, DEF +%d%%" if english else "每次升星：一阶棋子\n生命、攻击、防御 +%d%%") % growth
+	return effect_text(pet_id)
+
 static func skill_detail_text(pet_id: String) -> String:
 	if LocaleManager.get_locale() == "zh":
 		var approved := FinalStatusCatalog.pet_detail_cn(pet_id)

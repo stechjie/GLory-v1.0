@@ -17,6 +17,7 @@ extends RefCounted
 # ⚠️ 本文件不写自绘按钮 / 自绘 StyleBox：procedural_ui_ratchet 盯着 ui/ 下这两类调用的
 # 总数，只许降。按钮一律实例化 GloryActionButton.tscn，外观走 ParchmentKit。
 
+const RoomLocaleText := preload("res://ui/components/RoomLocaleText.gd")
 const Kit := preload("res://ui/theme/ParchmentKit.gd")
 const Tokens := preload("res://ui/theme/GloryTokens.gd")
 const AvatarCatalog := preload("res://scripts/account/AvatarCatalog.gd")
@@ -88,6 +89,10 @@ static func open_choice_list(owner: Control, id: String, anchor: Rect2, k: float
 		choice.focus_mode = Control.FOCUS_NONE
 		choice.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		choice.text = ("✓ " if selected else "") + str(item.get("text", ""))
+		var pair: Array = item.get("locale_pair", [])
+		if pair.size() == 2:
+			var prefix := "✓ " if selected else ""
+			RoomLocaleText.bind(choice, prefix + str(pair[0]), prefix + str(pair[1]))
 		Kit.style_plate(choice, selected)
 		choice.add_theme_font_size_override("font_size", maxi(13, roundi(font_ref * k)))
 		var value: Variant = item.get("value")
@@ -170,6 +175,7 @@ static func open_friend_card(owner: Control, id: String, anchor: Rect2, k: float
 	var state_label := Label.new()
 	state_label.name = "State"
 	state_label.text = state_text
+	_bind_card_text(state_label, state_text)
 	state_label.add_theme_font_size_override("font_size", maxi(12, roundi(CARD_STATE_FONT * k)))
 	state_label.add_theme_color_override("font_color", state_color)
 	state_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -227,6 +233,7 @@ static func set_card_invite(button: Variant, text: String, enabled: bool) -> voi
 	var b: Button = button
 	b.text = text
 	b.disabled = not enabled
+	_bind_card_text(b, text)
 	Kit.style_plate(b, enabled)
 
 
@@ -335,9 +342,11 @@ static func _card_button(text: String, button_size: Vector2, font: int, gold: bo
 	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	button.focus_mode = Control.FOCUS_NONE
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.clip_text = true
+	# Let the container include the complete label and style margins in its minimum.
+	button.clip_text = false
 	Kit.style_plate(button, gold)
 	button.add_theme_font_size_override("font_size", font)
+	_bind_card_text(button, text)
 	return button
 
 
@@ -388,3 +397,10 @@ static func _place(panel: Control, anchor: Rect2, side: String, gap: float) -> v
 
 static func _t(zh: String, en: String) -> String:
 	return en if TranslationServer.get_locale().begins_with("en") else zh
+
+
+static func _bind_card_text(control: Control, text: String) -> void:
+	for pair in [["查看资料", "Profile"], ["私聊", "Chat"], ["邀请", "Invite"], ["已邀请", "Invited"], ["发送中…", "Sending…"], ["离线", "Offline"], ["在线", "Online"], ["对局中", "In match"], ["已在房间", "In room"], ["在本房间", "In this room"], ["已在队伍", "In party"]]:
+		if text in pair:
+			RoomLocaleText.bind(control, pair[0], pair[1])
+			return
