@@ -1,0 +1,4 @@
+interface:
+  display_name: "提审glory Apple 和 Google 正式包"
+  short_description: "先集中核验账号权限和真机，再部署 GLory 正式服并完成双端商店提审"
+  default_prompt: "用 $glory-production-review 更新 GLory 正式服、验证双端正式包并提交 Apple 和 Google Play 审核。"
