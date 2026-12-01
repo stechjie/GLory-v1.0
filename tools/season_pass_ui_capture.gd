@@ -20,7 +20,10 @@ const GloryToast := preload("res://ui/components/GloryToast.gd")
 const OUT_DIR := "res://reports/season_pass_ui"
 const SETTLE_FRAMES := 20
 const REFERENCE := Vector2i(1672, 941)
+# ⚠️ SHORT 名字叫「矮」，实际视口是 1600×900（canvas_items + expand 按 720 高缩放），不是手机。
 const SHORT := Vector2i(1280, 720)
+# 20:9 手机的逻辑尺寸就是工程基准 1600×720。12.01 奖励轨 VIP 那排被挤出屏幕，就是因为没拍过这一档。
+const PHONE := Vector2i(1600, 720)
 
 var _shots := 0
 
@@ -50,6 +53,10 @@ func _ready() -> void:
 	DisplayServer.window_set_size(SHORT)
 	await _capture("free_lv12_short", _fixture(12, 0, 8, 0, 120))
 	await _capture("tasks_short", _fixture(12, 0, 8, 0, 120), _tasks(1))
+	DisplayServer.window_set_size(PHONE)
+	await _capture("free_lv12_phone", _fixture(12, 0, 8, 0, 120))
+	await _capture("deluxe_max_with_chests_phone", _fixture(100, 2, 100, 100, 210, 3))
+	await _capture_overlay("buy_levels_phone", _for_sale(_fixture(12, 0, 8, 0, 120)), "open_buy_levels")
 	var locale := LocaleManager.get_locale()
 	LocaleManager.set_locale("en")
 	await _capture("vip_lv37_en", _fixture(37, 1, 30, 20, 40))

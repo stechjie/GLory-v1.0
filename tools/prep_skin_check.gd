@@ -43,7 +43,51 @@ func _run() -> void:
 		seen[skin_id] = true
 		_check_entry(skin_id, entry)
 	_check_shop(seen)
+	await _check_skin_page_fits()
 	_h.finish(get_tree())
+
+
+# 12.01：加了第 5 张（珊瑚）以后，备战页「棋盘皮肤」在 1600×720（20:9 手机）上排成 4+1 两行，
+# 第二行掉出屏幕。现在所有卡排一行：放得下就缩到正好一屏，放不下就横着滑。
+# 这里钉「卡片底边都在屏幕里、同一行」，以后再加皮肤也跑得到（门禁 headless 视口就是 1600×720）。
+func _check_skin_page_fits() -> void:
+	var saved_starter: bool = PlayerProfile.needs_starter_pick
+	PlayerProfile.needs_starter_pick = false
+	var packed := load("res://scenes/menu/PetScreen.tscn") as PackedScene
+	var screen := packed.instantiate() as Control if packed != null else null
+	if not _h.expect(screen != null, "pet_screen_load_failed", "PetScreen 实例化失败（脚本编译不过？）"):
+		PlayerProfile.needs_starter_pick = saved_starter
+		return
+	add_child(screen)
+	screen.call("show_skins")
+	for _i in 8:
+		await get_tree().process_frame
+	var view := screen.get_viewport_rect().size
+	var row := screen.find_child("SkinCards", true, false) as Control
+	_h.expect(row != null and row.get_child_count() == PrepSkin.catalog().size(), "skin_cards_row",
+		"每张皮肤一张卡、都在同一行（SkinCards）")
+	if row != null:
+		var top := -1.0
+		for card in row.get_children():
+			var rect := (card as Control).get_global_rect()
+			_h.expect(rect.end.y <= view.y, "skin_card_off_screen",
+				"视口 %s 里皮肤卡底边 %.0f 超出屏幕" % [view, rect.end.y])
+			if top < 0.0:
+				top = rect.position.y
+			_h.expect(is_equal_approx(rect.position.y, top), "skin_cards_wrapped", "皮肤卡换行了")
+		var scroll := screen.find_child("SkinScroll", true, false) as Control
+		var needed := row.get_combined_minimum_size().x
+		# 卡缩到最窄（SKIN_CARD_MIN_WIDTH）能一屏放下时就必须一屏放下、不用滑；更多张才允许横着滑。
+		var consts: Dictionary = (screen.get_script() as Script).get_script_constant_map()
+		var count := row.get_child_count()
+		var min_total := count * float(consts.get("SKIN_CARD_MIN_WIDTH", 260.0)) \
+			+ (count - 1) * float(consts.get("SKIN_CARD_GAP", 20)) + 48.0
+		if scroll != null and min_total <= scroll.size.x:
+			_h.expect(needed <= scroll.size.x + 0.5, "skin_cards_fit_width",
+				"%d 张皮肤卡在 %.0f 宽里应该一屏放下，实际要 %.0f" % [count, scroll.size.x, needed])
+	screen.queue_free()
+	await get_tree().process_frame
+	PlayerProfile.needs_starter_pick = saved_starter
 
 
 func _check_entry(skin_id: String, entry: Dictionary) -> void:

@@ -26,6 +26,8 @@ const PetPreview := preload("res://scripts/pets/PetPreview.gd")
 # 与 PrepShopRaceIcon.LOGO_PATHS 同一批图。新种族没出图时这一块留空，不报错。
 const RACE_LOGO_PATH := "res://assets/ui/race_logos/%s.png"
 const PrepSkin := preload("res://scenes/prep/PrepSkin.gd")
+# 皮肤卡那一行横着滑：按在卡片按钮上也能拖（ScrollContainer 自带的拖动会被按钮吃掉）。
+const TouchScrollContainer := preload("res://ui/components/TouchScrollContainer.gd")
 # 点击种族图标查看羁绊效果；选择按钮独立修改出战草稿。
 const SynergyBond := preload("res://scenes/prep/panels/SynergyPanel.gd")
 # 要在商城集齐棋子才能出战的种族（2026-10-10 赤律族）。规则与商城棋子页同一份。
@@ -48,10 +50,14 @@ const PET_PAGE_ROWS := 2
 const RACE_CARD_SIZE := Vector2(174, 144)
 const RACE_LOGO_SIZE := Vector2(62, 62)
 const UNIT_TILE_SIZE := Vector2(112, 122)
-const SKIN_CARD_SIZE := Vector2(340, 0)
+const SKIN_CARD_SIZE := Vector2(340, 0)        # 皮肤卡最宽（宽屏、卡少时）
+# 12.01：所有皮肤卡排成一行。屏幕放得下就把卡缩到正好一屏，最窄缩到这么宽；再窄就横着滑。
+# 260 是两样东西决定的：预览图还看得清（196×110），「去获取」按钮和名字不挤。
+const SKIN_CARD_MIN_WIDTH := 260.0
+const SKIN_CARD_GAP := 20
 # 卡框（card.png）的金边 + 角上叶子比旧留白 16/20 宽，预览图会顶到框上；留白加到压在金边内侧。
 const SKIN_CARD_PAD := Vector4(30, 36, 30, 24)
-const SKIN_PREVIEW_SIZE := Vector2(276, 155)   # 预览图是实机画面截的 16:9
+const SKIN_PREVIEW_SIZE := Vector2(276, 155)   # 预览图是实机画面截的 16:9（卡最宽时的大小）
 
 # 宠物技能浮框（10.15 第 3 点）。宽度固定、高度按文案量（见 _fit_pet_tip）：
 # 最长的一条是英文老虎技能说明（361 字符），中文只有 122 —— 写死高度不是留一大片
@@ -155,7 +161,9 @@ func _apply_tutorial_input_lock(node: Node) -> void:
 
 # --- 棋盘皮肤页 ---
 var _skin_box: VBoxContainer
-var _skin_cards: Dictionary = {}   # skin id -> {"panel", "name", "button"}
+var _skin_scroll: ScrollContainer
+var _skin_row: HBoxContainer
+var _skin_cards: Dictionary = {}   # skin id -> {"panel", "preview", "name", "button"}
 # 进入皮肤页时读取账号归属和商城目录；已知活动皮肤始终需要解锁。
 var _skin_ownership: int = SkinOwnership.NOT_LOADED
 var _skin_sold: Dictionary = {}    # 商城里卖的皮肤 id -> true
@@ -171,6 +179,7 @@ func _ready() -> void:
 	_race_draft = PlayerProfile.get_selected_races()
 	_build()
 	resized.connect(_on_resized)
+	_fit_skin_cards.call_deferred()
 	if not PlayerProfile.pets_changed.is_connected(_refresh):
 		PlayerProfile.pets_changed.connect(_refresh)
 	if not PlayerProfile.races_changed.is_connected(_on_races_changed):
@@ -192,6 +201,7 @@ func _on_resized() -> void:
 		_refresh_pets()
 	if _race_roster_grid != null:
 		_refresh_race_roster()
+	_fit_skin_cards.call_deferred()
 
 func _exit_tree() -> void:
 	if PlayerProfile.pets_changed.is_connected(_refresh):
@@ -542,6 +552,7 @@ func _switch_tab(tab_id: int) -> void:
 		if _skin_ownership == SkinOwnership.NOT_LOADED or _skin_ownership == SkinOwnership.FAILED:
 			_load_skin_ownership()
 		_refresh_skins()
+		_fit_skin_cards.call_deferred()
 
 func _refresh() -> void:
 	if _cards_row == null:
@@ -1066,18 +1077,48 @@ func _build_skin_box() -> Control:
 	_skin_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	_skin_box.add_theme_constant_override("separation", 18)
 	_skin_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# 占满标题、页签下面剩的高度，卡片在里面上下居中：标题缎带留在顶上，不跟着卡片一起掉到屏幕中间。
+	_skin_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	# 11.26：去掉卡片上方那行「对局里摆放界面的样子，只有你自己看得见。」说明文字。
 
-	var cards := HFlowContainer.new()
-	cards.alignment = FlowContainer.ALIGNMENT_CENTER
-	cards.add_theme_constant_override("h_separation", 24)
-	cards.add_theme_constant_override("v_separation", 18)
-	cards.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_skin_box.add_child(cards)
+	# 12.01：原来是自动换行的 HFlowContainer，加了第 5 张（珊瑚）以后在 1600×720 的手机上
+	# 排成 4+1 两行，第二行掉出屏幕底下。改成一行横着滑：宽度由 _fit_skin_cards 按屏幕算。
+	_skin_scroll = TouchScrollContainer.new()
+	_skin_scroll.name = "SkinScroll"
+	_skin_scroll.drag_horizontal = true
+	_skin_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_skin_box.add_child(_skin_scroll)
+	_skin_row = HBoxContainer.new()
+	_skin_row.name = "SkinCards"
+	# 放得下时居中（行的最小宽度 = 滚动区宽度）；放不下时行比滚动区宽，从左边开始滑。
+	_skin_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_skin_row.add_theme_constant_override("separation", SKIN_CARD_GAP)
+	_skin_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_skin_scroll.add_child(_skin_row)
 	# 同种族页：卡片只建一次（目录随安装包走，开着这一页不会变），之后只改状态。
 	for entry in PrepSkin.catalog():
-		cards.add_child(_build_skin_card(str((entry as Dictionary).get("id", ""))))
+		_skin_row.add_child(_build_skin_card(str((entry as Dictionary).get("id", ""))))
 	return _skin_box
+
+# 一行摆下所有皮肤卡：卡宽 =（可用宽度 − 间距）÷ 张数，夹在 SKIN_CARD_MIN_WIDTH 和 SKIN_CARD_SIZE.x 之间。
+# 夹到最窄还放不下（卡更多、或刘海屏让出了两边）时就保持最窄，玩家横着滑。
+# 可用宽度取内容列（_skin_box 的父节点）：它铺满屏、已经让出了安全区，切页签时也一直有尺寸。
+func _fit_skin_cards() -> void:
+	if _skin_row == null or _skin_cards.is_empty() or not is_inside_tree():
+		return
+	var column := _skin_box.get_parent() as Control
+	var avail := column.size.x if column != null and column.size.x > 0.0 else get_viewport_rect().size.x
+	var count := _skin_cards.size()
+	var width := clampf((avail - Tokens.PAD * 2 - SKIN_CARD_GAP * (count - 1)) / count,
+		SKIN_CARD_MIN_WIDTH, SKIN_CARD_SIZE.x)
+	width = floorf(width)
+	var preview_width := width - (SKIN_CARD_SIZE.x - SKIN_PREVIEW_SIZE.x)
+	var preview := Vector2(preview_width, roundf(preview_width * SKIN_PREVIEW_SIZE.y / SKIN_PREVIEW_SIZE.x))
+	for skin_id in _skin_cards:
+		var parts: Dictionary = _skin_cards[skin_id]
+		(parts["panel"] as Control).custom_minimum_size = Vector2(width, 0)
+		(parts["preview"] as Control).custom_minimum_size = preview
+	_skin_row.custom_minimum_size = Vector2(avail, 0)
 
 func _build_skin_card(skin_id: String) -> Control:
 	var card := PanelContainer.new()
@@ -1101,6 +1142,8 @@ func _build_skin_card(skin_id: String) -> Control:
 
 	var name_lbl := Label.new()
 	name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# 卡缩窄以后「体验中 · 剩 X」那行可能比卡宽：折行，不把卡撑宽（撑宽了一行就又放不下了）。
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_lbl.add_theme_font_size_override("font_size", 24)
 	name_lbl.add_theme_color_override("font_color", Kit.INK)
 	content.add_child(name_lbl)
@@ -1112,7 +1155,7 @@ func _build_skin_card(skin_id: String) -> Control:
 	btn.pressed.connect(_on_skin_card_pressed.bind(skin_id))
 	content.add_child(btn)
 
-	_skin_cards[skin_id] = {"panel": card, "name": name_lbl, "button": btn}
+	_skin_cards[skin_id] = {"panel": card, "preview": preview, "name": name_lbl, "button": btn}
 	return card
 
 # 商城目录 + 归属。只在进这一页时拉，失败下次进来再拉。

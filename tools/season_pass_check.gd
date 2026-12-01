@@ -45,7 +45,10 @@ func _ready() -> void:
 	await _case_sale_closed_reason()
 	_case_pass_outcome_texts()
 	await _case_buy_levels()
+	await _case_buy_levels_typed()
+	await _case_buy_levels_hold()
 	await _case_buy_levels_full()
+	await _case_track_fits_short_screen()
 	_case_captions()
 	_case_sticker_lookup()
 	_case_real_item_icons()
@@ -303,6 +306,118 @@ func _case_buy_levels() -> void:
 	var notice := screen.find_child("Notice", true, false) as Label
 	_h.expect(screen.buy_panel() == null and notice != null and notice.visible, "buy_levels_failure_notice",
 		"买失败要提示")
+	screen.queue_free()
+	await _settle()
+
+
+# 12.01：数量能直接打字。只留数字、超过上限改成上限、删空了确认时还原、按「购买」以框里的为准。
+func _case_buy_levels_typed() -> void:
+	var screen := _open(_state(0, {"levels_bought": 2, "level_buy": {"price": 25, "cap": 50, "left": 30}}))
+	await _settle()
+	screen.open_buy_levels()
+	await _settle()
+	var panel := screen.buy_panel()
+	var edit := panel.find_child("Count", true, false) as LineEdit if panel != null else null
+	_h.expect(edit != null and edit.text == "1", "buy_levels_count_editable",
+		"数量要是能打字的输入框、默认写 1：%s" % (edit.text if edit else "<无>"))
+	if edit == null:
+		screen.queue_free()
+		await _settle()
+		return
+	var cost := panel.find_child("Cost", true, false) as Label
+	edit.text = "12"
+	edit.text_changed.emit("12")
+	_h.expect(screen.buy_count() == 12 and cost.text.contains("300"), "buy_levels_typed_count",
+		"打 12 就是 12 级、300 钻：%d 级，%s" % [screen.buy_count(), cost.text])
+	edit.text = "1a5"
+	edit.text_changed.emit("1a5")
+	_h.expect(edit.text == "15" and screen.buy_count() == 15, "buy_levels_digits_only",
+		"只留数字：框里 %s，%d 级" % [edit.text, screen.buy_count()])
+	edit.text = "999"
+	edit.text_changed.emit("999")
+	_h.expect(edit.text == "30" and screen.buy_count() == 30, "buy_levels_typed_clamped",
+		"超过还能买的（30 级）马上改成 30：框里 %s，%d 级" % [edit.text, screen.buy_count()])
+	edit.text = ""
+	edit.text_changed.emit("")
+	edit.text_submitted.emit("")
+	_h.expect(edit.text == "30" and screen.buy_count() == 30, "buy_levels_empty_restores",
+		"删空了按回车：还原成刚才的数，不变成 1 也不卡住：框里 %s" % edit.text)
+	edit.text = "0"
+	edit.text_changed.emit("0")
+	edit.text_submitted.emit("0")
+	_h.expect(edit.text == "1" and screen.buy_count() == 1, "buy_levels_zero_is_one",
+		"打 0 确认后是 1 级：框里 %s" % edit.text)
+	screen.close_buy_levels()
+	screen.queue_free()
+	await _settle()
+
+
+# 12.01：按住 +/- 连跳、越按越快；按下就走一格，松手那次 pressed 不能再多加一格。
+func _case_buy_levels_hold() -> void:
+	var screen := _open(_state(0, {"levels_bought": 0, "level_buy": {"price": 25, "cap": 50, "left": 40}}))
+	await _settle()
+	screen.open_buy_levels()
+	await _settle()
+	var panel := screen.buy_panel()
+	var plus := panel.find_child("Plus", true, false) as Button if panel != null else null
+	var minus := panel.find_child("Minus", true, false) as Button if panel != null else null
+	if plus == null or minus == null:
+		_h.expect(false, "buy_levels_hold_buttons", "小窗里要有 +/-")
+		screen.queue_free()
+		await _settle()
+		return
+	plus.button_down.emit()
+	_h.expect(screen.buy_count() == 2, "buy_levels_down_steps", "按下 + 就走一格：%d" % screen.buy_count())
+	plus.button_up.emit()
+	plus.pressed.emit()
+	_h.expect(screen.buy_count() == 2, "buy_levels_tap_counts_once",
+		"轻点一下只加一格（按下加过了，松手不再加）：%d" % screen.buy_count())
+	# 按住：用固定步长手动推 _process（门禁里不靠真实时间）。
+	plus.button_down.emit()
+	var marks := {}
+	var t := 0.0
+	while t < 4.5:
+		screen._process(0.05)
+		t += 0.05
+		for mark in [1.0, 2.0, 3.0]:
+			if not marks.has(mark) and t >= mark - 0.001:
+				marks[mark] = screen.buy_count()
+	plus.button_up.emit()
+	var gain_early := int(marks.get(2.0, 0)) - int(marks.get(1.0, 0))
+	var gain_late := int(marks.get(3.0, 0)) - int(marks.get(2.0, 0))
+	_h.expect(int(marks.get(1.0, 0)) > 3 and gain_late > gain_early, "buy_levels_hold_accelerates",
+		"按住会连跳、越来越快：1 秒 %s、2 秒 %s、3 秒 %s" % [marks.get(1.0), marks.get(2.0), marks.get(3.0)])
+	_h.expect(screen.buy_count() == 40 and plus.disabled and not screen.is_processing(), "buy_levels_hold_stops_at_cap",
+		"按到上限（40 级）停住、+ 灰掉、不再空转：%d 级" % screen.buy_count())
+	plus.pressed.emit()
+	_h.expect(screen.buy_count() == 40, "buy_levels_hold_release_no_extra", "按住松手不多加：%d" % screen.buy_count())
+	minus.button_down.emit()
+	for _i in 200:
+		screen._process(0.05)
+	minus.button_up.emit()
+	_h.expect(screen.buy_count() == 1 and minus.disabled, "buy_levels_hold_minus_floor",
+		"按住 − 一路减到 1 级停住：%d" % screen.buy_count())
+	screen.close_buy_levels()
+	screen.queue_free()
+	await _settle()
+
+
+# 12.01：1600×720（20:9 手机的逻辑尺寸）上奖励轨的 VIP 那排被挤出屏幕。两排格子都要在屏幕里。
+# 门禁跑 headless，视口就是工程的 1600×720。
+func _case_track_fits_short_screen() -> void:
+	var screen := _open(_state(0))
+	await _settle(6)
+	var view := screen.get_viewport_rect().size
+	var vip := screen.find_child("Vip_1", true, false) as Control
+	var track := screen.find_child("TrackPanel", true, false) as Control
+	_h.expect(vip != null and track != null, "track_cells_exist", "奖励轨要画出 Lv1 两格")
+	if vip != null and track != null:
+		_h.expect(vip.get_global_rect().end.y <= view.y and track.get_global_rect().end.y <= view.y + 0.5,
+			"track_fits_view", "视口 %s：VIP 格底边 %.0f、奖励轨底边 %.0f，都不能超出屏幕" % [
+				view, vip.get_global_rect().end.y, track.get_global_rect().end.y])
+		var tabs := screen.find_child("PassTabs", true, false) as Control
+		_h.expect(tabs != null and tabs.get_global_rect().end.y <= 110.0, "tabs_in_header",
+			"页签挪到标题那一行（不单独占一行）")
 	screen.queue_free()
 	await _settle()
 

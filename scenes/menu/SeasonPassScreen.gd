@@ -40,11 +40,18 @@ const PrepSkin := preload("res://scenes/prep/PrepSkin.gd")
 const STORE_SCENE_PATH := "res://scenes/menu/DiamondStoreDialog.tscn"
 
 const COLUMN_WIDTH := 152.0
+# 格子最高 / 最矮。实际多高按屏幕剩下的高度算（_fit_cell_height）：免费、VIP 两排必须都看得见。
+# 12.01：原来写死 218，1600×720（20:9 手机的逻辑尺寸）上奖励轨要 588 高、只剩 396，VIP 那排被挤出屏幕。
+# 最矮 136 = 格子内边距 20 + 最小图标 48 + 一行说明 + 「领取」键 40 + 间距，再矮就装不下了。
 const CELL_HEIGHT := 218.0
+const MIN_CELL_HEIGHT := 136.0
 # 表头高度要装得下当前等级那块金色小牌（Kit.gold_badge），否则那一列会比别的列低一截。
 const HEAD_HEIGHT := 48.0
 const ROW_LABEL_WIDTH := 96.0
-const ICON_BOX := Vector2(84, 84)
+const ICON_BOX := Vector2(84, 84)      # 格子最高时的图标
+const MIN_ICON_SIDE := 48.0            # 格子最矮时的图标
+# 奖励轨面板的内边距（左、上、右、下）。算格子高度要减掉上下两条。
+const TRACK_PAD := Vector4(56, 46, 56, 42)
 const CLAIM_BUTTON := Vector2(108, 40)
 const HEADER_BUTTON_WIDTH := 180.0
 const TRACK_SEPARATION := 10
@@ -61,6 +68,13 @@ const TAB_REWARDS := "rewards"
 const TAB_TASKS := "tasks"
 const TASK_BAR_WIDTH := 340.0
 const TASK_SIDE_WIDTH := 150.0
+# 买等级小窗按住 +/- 连跳：按住 HOLD_DELAY 秒后开始，间隔从 HOLD_INTERVAL_START 一路缩到
+# HOLD_INTERVAL_MIN；按满 HOLD_FAST_AFTER 秒后每跳 5 级、HOLD_FASTER_AFTER 秒后每跳 10 级。
+const HOLD_DELAY := 0.4
+const HOLD_INTERVAL_START := 0.18
+const HOLD_INTERVAL_MIN := 0.05
+const HOLD_FAST_AFTER := 2.0
+const HOLD_FASTER_AFTER := 3.5
 
 var _state: Dictionary = {}
 var _tasks: Dictionary = {}
@@ -74,12 +88,21 @@ var _task_list: VBoxContainer
 var _buy_levels_button: Button
 # 买等级小窗（_open_buy_levels）。开着时这几个非空。
 var _buy_panel: Control = null
+var _buy_center: CenterContainer = null
 var _buy_count := 1
-var _buy_count_label: Label
+var _buy_count_edit: LineEdit
+# 按住 +/-：先走一格，停 HOLD_DELAY 后开始连跳，越按越快（_tick_buy_hold）。
+var _hold_step := 0          # 按住的是哪个键：+1 / -1，0 = 没按
+var _hold_elapsed := 0.0     # 已经按了多久
+var _hold_next := 0.0        # 下一次跳的时刻
+var _hold_repeated := false  # 这次按压在按下时已经加过：松手时那次 pressed 不再多加一格
 var _buy_cost_label: Label
 var _buy_target_label: Label
 var _store: Control = null
 
+var _root: VBoxContainer
+var _cell_height := CELL_HEIGHT
+var _row_label_panels: Array[Control] = []
 var _title_slot: CenterContainer
 var _claim_all_button: Button
 var _info_panel: PanelContainer
@@ -103,6 +126,9 @@ func _ready() -> void:
 	theme = Kit.theme()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build()
+	resized.connect(_refit_track)
+	# 只在按住买等级的 +/- 时开（_start_buy_hold）。
+	set_process(false)
 	# 截图 / 门禁用：塞一份假数据就不连网（同 SevenDayLoginPanel 的 ui_capture_fixture）。
 	if has_meta("ui_capture_fixture"):
 		if has_meta("ui_capture_tasks_fixture"):
@@ -164,6 +190,7 @@ func _build() -> void:
 	var root := VBoxContainer.new()
 	root.add_theme_constant_override("separation", Tokens.GAP_M)
 	margin.add_child(root)
+	_root = root
 	var header := _header()
 	root.add_child(header)
 
@@ -173,8 +200,6 @@ func _build() -> void:
 	_info_panel.add_theme_stylebox_override("panel", Kit.box("card", Vector4(44, 30, 44, 28)))
 	root.add_child(_info_panel)
 	_info_panel.add_child(_info_row())
-	_tab_row = _tab_bar()
-	root.add_child(_tab_row)
 
 	_notice_label = Label.new()
 	_notice_label.name = "Notice"
@@ -188,7 +213,7 @@ func _build() -> void:
 	_track_panel = PanelContainer.new()
 	_track_panel.name = "TrackPanel"
 	_track_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_track_panel.add_theme_stylebox_override("panel", Kit.box("panel", Vector4(56, 46, 56, 42)))
+	_track_panel.add_theme_stylebox_override("panel", Kit.box("panel", TRACK_PAD))
 	root.add_child(_track_panel)
 	var track_row := HBoxContainer.new()
 	track_row.add_theme_constant_override("separation", TRACK_SEPARATION)
@@ -257,21 +282,37 @@ func _build() -> void:
 func _header() -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", Tokens.GAP_M)
+	# 左：返回 +「奖励 | 任务」页签；中：缎带标题；右：一键领取。
+	# 12.01：页签原来单独占一行（50 高 + 间距 16），1600×720 的手机上和别的几块加起来
+	# 把奖励轨的 VIP 那排挤出屏幕，挪到标题这一行。左右两组一样宽，标题落在正中。
+	var left := HBoxContainer.new()
+	left.name = "HeaderLeft"
+	left.add_theme_constant_override("separation", Tokens.GAP_M)
+	row.add_child(left)
 	var back := Kit.back_button(func() -> void: back_requested.emit())
-	row.add_child(back)
-	# 左边垫一块和右侧按钮一样宽，让缎带标题落在正中。
-	var pad := Control.new()
-	pad.custom_minimum_size = Vector2(HEADER_BUTTON_WIDTH - back.custom_minimum_size.x, 0)
-	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(pad)
+	left.add_child(back)
+	_tab_row = _tab_bar()
+	_tab_row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	left.add_child(_tab_row)
 	_title_slot = CenterContainer.new()
 	_title_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_slot.add_child(Kit.title_banner(_t("赛季通行证", "Season Pass"), 72.0, 28))
 	row.add_child(_title_slot)
+	var right := HBoxContainer.new()
+	right.name = "HeaderRight"
+	right.alignment = BoxContainer.ALIGNMENT_END
+	row.add_child(right)
 	_claim_all_button = _button("ClaimAll", _t("一键领取", "Claim all"), Theming.VARIATION_PRIMARY)
 	_claim_all_button.custom_minimum_size = Vector2(HEADER_BUTTON_WIDTH, Tokens.TOUCH_MIN)
+	_claim_all_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_claim_all_button.pressed.connect(func() -> void: _claim({}))
-	row.add_child(_claim_all_button)
+	right.add_child(_claim_all_button)
+	# 进了场景树、主题字体生效以后再量两边多宽（不在树里时按钮按默认字体量，会量错）。
+	var balance := func() -> void:
+		var side := maxf(left.get_combined_minimum_size().x, right.get_combined_minimum_size().x)
+		left.custom_minimum_size.x = side
+		right.custom_minimum_size.x = side
+	row.ready.connect(balance.call_deferred)
 	return row
 
 
@@ -358,7 +399,8 @@ func _row_labels() -> Control:
 	col.add_child(head)
 	for spec in [["free", _t("免费", "Free"), Color.WHITE], ["vip", "VIP", VIP_TINT]]:
 		var panel := PanelContainer.new()
-		panel.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, CELL_HEIGHT)
+		panel.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, _cell_height)
+		_row_label_panels.append(panel)
 		panel.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(8, 8, 8, 8), spec[2]))
 		var text := _label("Row_" + str(spec[0]), Tokens.FONT_BODY, Kit.INK)
 		text.text = str(spec[1])
@@ -504,6 +546,9 @@ func _render() -> void:
 
 
 func _render_track(level: int, tier: int) -> void:
+	_cell_height = _fit_cell_height()
+	for panel in _row_label_panels:
+		panel.custom_minimum_size.y = _cell_height
 	for child in _track.get_children():
 		child.queue_free()
 	var claimed: Dictionary = _state.get("claimed", {})
@@ -543,7 +588,7 @@ func _cell(lv: int, track: String, rewards: Array, level: int, tier: int, is_cla
 	var unlocked := reached and (not vip or tier >= TIER_VIP)
 	var panel := PanelContainer.new()
 	panel.name = "%s_%d" % [track.capitalize(), lv]
-	panel.custom_minimum_size = Vector2(COLUMN_WIDTH, CELL_HEIGHT)
+	panel.custom_minimum_size = Vector2(COLUMN_WIDTH, _cell_height)
 	var tint := VIP_TINT if vip else Color.WHITE
 	panel.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(10, 10, 10, 10), tint))
 	var box := VBoxContainer.new()
@@ -562,7 +607,7 @@ func _cell(lv: int, track: String, rewards: Array, level: int, tier: int, is_cla
 	icons.add_theme_constant_override("separation", 4)
 	box.add_child(icons)
 	var shown := mini(rewards.size(), 2)
-	var icon_box := ICON_BOX if shown == 1 else ICON_BOX * 0.72
+	var icon_box := _icon_box() if shown == 1 else _icon_box() * 0.72
 	for i in shown:
 		if rewards[i] is Dictionary:
 			icons.add_child(_reward_icon(rewards[i] as Dictionary, icon_box))
@@ -595,6 +640,50 @@ func _cell(lv: int, track: String, rewards: Array, level: int, tier: int, is_cla
 		panel.self_modulate = LOCKED_TINT
 		icons.modulate = Color(1, 1, 1, 0.7)
 	return panel
+
+
+# 图标跟着格子高度缩：格子最高时 84，最矮时 MIN_ICON_SIDE，中间按比例。
+func _icon_box() -> Vector2:
+	var t := clampf((_cell_height - MIN_CELL_HEIGHT) / (CELL_HEIGHT - MIN_CELL_HEIGHT), 0.0, 1.0)
+	var side := roundf(lerpf(MIN_ICON_SIDE, ICON_BOX.x, t))
+	return Vector2(side, side)
+
+
+# 奖励轨每格多高：屏幕安全区的高度，减掉上面那几块（标题行、信息卡、提示、满级宝箱那条）和间距，
+# 剩下的给奖励轨，两排格子平分。不在树里（门禁直接 new 出来）时用最高值。
+#
+# 不用 _track_panel.size 反推：面板的最小高度就是格子撑出来的，格子一高面板就跟着高，量出来永远「够」。
+func _fit_cell_height() -> float:
+	if not is_inside_tree() or _root == null:
+		return CELL_HEIGHT
+	var avail := SafeArea.rect().size.y - Tokens.PAD * 2
+	if avail <= 0.0:
+		avail = get_viewport_rect().size.y - Tokens.PAD * 2
+	for child in _root.get_children():
+		var block := child as Control
+		if block == null or not block.visible or block == _track_panel:
+			continue
+		avail -= _block_height(block) + Tokens.GAP_M
+	var cell := floorf((avail - TRACK_PAD.y - TRACK_PAD.w - HEAD_HEIGHT - Tokens.GAP_S * 2) / 2.0)
+	return clampf(cell, MIN_CELL_HEIGHT, CELL_HEIGHT)
+
+
+func _block_height(block: Control) -> float:
+	var height := block.get_combined_minimum_size().y
+	var label := block as Label
+	if label != null and label.autowrap_mode != TextServer.AUTOWRAP_OFF:
+		# 自动换行的 Label 还没排版（宽度 0）时会量出一字一行的高度：按一到两行算。
+		height = clampf(height, label.get_line_height(), label.get_line_height() * 2.0 + 4.0)
+	return height
+
+
+# 屏幕尺寸变了、上面多了 / 少了一行提示：格子高度变了才重画奖励轨（100 列，别白画）。
+func _refit_track() -> void:
+	if _track == null or not bool(_state.get("active", false)) or _tab != TAB_REWARDS:
+		return
+	if is_equal_approx(_fit_cell_height(), _cell_height):
+		return
+	_render_track(int(_state.get("level", 1)), int(_state.get("tier", TIER_FREE)))
 
 
 # --- 任务页 -------------------------------------------------------------------
@@ -824,6 +913,7 @@ func open_buy_levels() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dim.add_child(center)
+	_buy_center = center
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(620, 0)
 	panel.add_theme_stylebox_override("panel", Kit.box("panel", Vector4(64, 48, 64, 36)))
@@ -844,16 +934,39 @@ func open_buy_levels() -> void:
 	col.add_child(counter)
 	for spec in [["Minus", "−", -1], ["Count", "", 0], ["Plus", "+", 1]]:
 		if int(spec[2]) == 0:
-			_buy_count_label = _label("Count", Tokens.FONT_TITLE, REACHED_COLOR)
-			_buy_count_label.custom_minimum_size = Vector2(90, 0)
-			_buy_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			counter.add_child(_buy_count_label)
+			# 12.01：数量能直接打字（原来只能一下一下点 +）。手机上弹数字键盘。
+			_buy_count_edit = LineEdit.new()
+			_buy_count_edit.name = "Count"
+			_buy_count_edit.custom_minimum_size = Vector2(120, Tokens.TOUCH_MIN)
+			_buy_count_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_buy_count_edit.max_length = 4
+			_buy_count_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+			_buy_count_edit.select_all_on_focus = true
+			_buy_count_edit.add_theme_font_size_override("font_size", Tokens.FONT_TITLE)
+			_buy_count_edit.add_theme_color_override("font_color", REACHED_COLOR)
+			_buy_count_edit.text_changed.connect(_on_buy_count_typed)
+			_buy_count_edit.text_submitted.connect(func(_text: String) -> void:
+				_commit_buy_count()
+				_buy_count_edit.release_focus())
+			_buy_count_edit.focus_entered.connect(_layout_buy_panel)
+			_buy_count_edit.focus_exited.connect(func() -> void:
+				_commit_buy_count()
+				_layout_buy_panel())
+			counter.add_child(_buy_count_edit)
 			continue
 		var step := int(spec[2])
 		var b := _button(str(spec[0]), str(spec[1]), "")
 		Kit.style_plate(b, false)
 		b.custom_minimum_size = Vector2(Tokens.TOUCH_MIN, Tokens.TOUCH_MIN)
-		b.pressed.connect(func() -> void: set_buy_count(_buy_count + step))
+		# 按下就走一格（手感比松手才动快）；按住不放连跳、越来越快（_process）。
+		# 松手那次 pressed 不再加：按下时已经加过了。门禁 / 键盘只发 pressed、不发 button_down，照常走一格。
+		b.button_down.connect(func() -> void: _start_buy_hold(step))
+		b.button_up.connect(_stop_buy_hold)
+		b.pressed.connect(func() -> void:
+			if _hold_repeated:
+				_hold_repeated = false
+				return
+			set_buy_count(_buy_count + step))
 		counter.add_child(b)
 
 	_buy_cost_label = _label("Cost", Tokens.FONT_BODY, Kit.INK)
@@ -884,9 +997,13 @@ func open_buy_levels() -> void:
 
 
 func close_buy_levels() -> void:
+	_stop_buy_hold()
+	_hold_repeated = false
 	if _buy_panel != null and is_instance_valid(_buy_panel):
 		_buy_panel.queue_free()
 	_buy_panel = null
+	_buy_center = null
+	_buy_count_edit = null
 
 
 func buy_panel() -> Control:
@@ -897,22 +1014,116 @@ func buy_count() -> int:
 	return _buy_count
 
 
-# 选几级：夹在 1 和「现在最多还能买几级」之间。
+# 选几级：夹在 1 和「现在最多还能买几级」之间。数量框里的字一起改成夹过以后的数。
 func set_buy_count(value: int) -> void:
+	_apply_buy_count(value, true)
+
+
+func _buy_left() -> int:
 	var buy: Dictionary = _state.get("level_buy", {})
-	_buy_count = clampi(value, 1, maxi(1, int(buy.get("left", 1))))
+	return maxi(1, int(buy.get("left", 1)))
+
+
+func _apply_buy_count(value: int, rewrite_text: bool) -> void:
+	var buy: Dictionary = _state.get("level_buy", {})
+	_buy_count = clampi(value, 1, _buy_left())
 	if _buy_panel == null:
 		return
 	var level := int(_state.get("level", 1))
 	var price := int(buy.get("price", 0))
-	_buy_count_label.text = str(_buy_count)
+	if rewrite_text and _buy_count_edit != null:
+		_buy_count_edit.text = str(_buy_count)
+		_buy_count_edit.caret_column = _buy_count_edit.text.length()
 	_buy_target_label.text = _t("Lv %d → Lv %d", "Lv %d → Lv %d") % [level, level + _buy_count]
 	_buy_cost_label.text = buy_cost_text(_buy_count, price)
 	for child_name in ["Minus", "Plus"]:
 		var b := _buy_panel.find_child(child_name, true, false) as Button
 		if b != null:
 			b.disabled = (child_name == "Minus" and _buy_count <= 1) \
-				or (child_name == "Plus" and _buy_count >= int(buy.get("left", 1)))
+				or (child_name == "Plus" and _buy_count >= _buy_left())
+
+
+# 边打边算：只留数字；超过能买的上限马上改成上限（玩家立刻看到最多几级）；
+# 删空了先不动（不然删一位就跳回 1），确认 / 离开输入框时再还原（_commit_buy_count）。
+func _on_buy_count_typed(text: String) -> void:
+	var digits := ""
+	for ch in text:
+		if ch >= "0" and ch <= "9":
+			digits += ch
+	if digits != text:
+		var caret := _buy_count_edit.caret_column
+		_buy_count_edit.text = digits
+		_buy_count_edit.caret_column = mini(caret, digits.length())
+	if digits.is_empty():
+		return
+	var value := int(digits)
+	if value > _buy_left():
+		set_buy_count(_buy_left())
+		return
+	# 打的是 0：先按 1 算钱，框里的 0 留着，离开时再改成 1。
+	_apply_buy_count(value, false)
+
+
+func _commit_buy_count() -> void:
+	if _buy_count_edit == null or not is_instance_valid(_buy_count_edit):
+		return
+	var text := _buy_count_edit.text.strip_edges()
+	set_buy_count(int(text) if text.is_valid_int() else _buy_count)
+
+
+# 手机打字时系统键盘从下面盖上来（横屏能盖掉一半）：输入期间把小窗贴到安全区顶上，
+# 数量框落在屏幕上三分之一、键盘上面；输完收起键盘再回到正中。
+# 只看「这台设备有没有屏幕键盘」（DisplayServer 能力位，安卓 / iOS 有，桌面没有），不分平台名。
+func _layout_buy_panel() -> void:
+	if _buy_center == null or not is_instance_valid(_buy_center) or _buy_count_edit == null:
+		return
+	var typing := _buy_count_edit.has_focus() \
+		and DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
+	if not typing:
+		_buy_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		return
+	var panel_height := 0.0
+	for child in _buy_center.get_children():
+		panel_height = maxf(panel_height, (child as Control).get_combined_minimum_size().y)
+	var top := SafeArea.rect().position.y + Tokens.GAP_M
+	_buy_center.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_buy_center.offset_top = top
+	_buy_center.offset_bottom = top + panel_height
+
+
+# --- 按住 +/- 连跳 ---
+
+func _start_buy_hold(step: int) -> void:
+	_hold_step = step
+	_hold_elapsed = 0.0
+	_hold_next = HOLD_DELAY
+	# 按下这一格算在这次按压里：松手时的 pressed 就不再加了。
+	_hold_repeated = true
+	set_buy_count(_buy_count + step)
+	set_process(true)
+
+
+func _stop_buy_hold() -> void:
+	_hold_step = 0
+	set_process(false)
+
+
+func _process(delta: float) -> void:
+	if _hold_step == 0 or _buy_panel == null:
+		_stop_buy_hold()
+		return
+	_hold_elapsed += delta
+	if _hold_elapsed < _hold_next:
+		return
+	var jump := 10 if _hold_elapsed >= HOLD_FASTER_AFTER else (5 if _hold_elapsed >= HOLD_FAST_AFTER else 1)
+	var before := _buy_count
+	set_buy_count(_buy_count + _hold_step * jump)
+	if _buy_count == before:
+		# 到头了（1 级或上限）。按钮这时已经灰掉，灰按钮收不到松手，不能等 button_up 来停。
+		_stop_buy_hold()
+		return
+	var speed_up := clampf((_hold_elapsed - HOLD_DELAY) / (HOLD_FAST_AFTER - HOLD_DELAY), 0.0, 1.0)
+	_hold_next = _hold_elapsed + lerpf(HOLD_INTERVAL_START, HOLD_INTERVAL_MIN, speed_up)
 
 
 func buy_cost_text(count: int, price: int) -> String:
@@ -922,6 +1133,8 @@ func buy_cost_text(count: int, price: int) -> String:
 func _buy_levels() -> void:
 	if _busy:
 		return
+	# 框里刚打的数还没「确认」（没按回车、焦点也没离开）：以框里的为准。
+	_commit_buy_count()
 	_busy = true
 	var count := _buy_count
 	var level := int(_state.get("level", 1))
@@ -1062,6 +1275,8 @@ func _set_notice(text: String, bad: bool) -> void:
 	_notice_label.text = text
 	_notice_label.visible = not text.is_empty()
 	_notice_label.add_theme_color_override("font_color", Color(0.85, 0.25, 0.20) if bad else Color(0.97, 0.92, 0.78))
+	# 提示占一行高度：矮屏上奖励轨要跟着让一让，不然 VIP 那排又掉出去。
+	_refit_track.call_deferred()
 
 
 func _button(node_name: String, text: String, variation: String) -> Button:
