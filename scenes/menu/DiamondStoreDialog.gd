@@ -12,8 +12,14 @@ extends Control
 # 到没到账只看服务器的 status。🔴 503、断网、超时一律显示「处理中」，不显示失败：
 # 钱多半已经扣了，只是这一趟没核实完。安卓下次启动会再交一次（AccountManager.recover_purchases），
 # Steam 的单服务器每分钟自己扫（app/iap_sync.py），入了账发邮件。
+#
+# 通行证模式（2026-12-01，docs/赛季通行证设计.md 第十一节）：通行证页「开通 VIP」打开的也是这个窗口，
+# 实例化前 set_meta("pass_mode", true)。档位换成 GET /v1/iap/pass-catalog（VIP / 豪华 / 升级豪华），
+# 建单、付款、核实、轮询全是同一套 —— 服务器那边也是同一套（app/iap.py），只是入账时开通通行证。
 
 signal balance_changed(diamond: int)
+# 通行证模式：开通成功（或者改成了钻石）。通行证页据此重新拉状态。
+signal pass_changed
 
 # 11.11 羊皮纸风（ui/theme/ParchmentKit.gd）
 const Kit := preload("res://ui/theme/ParchmentKit.gd")
@@ -42,8 +48,18 @@ const FIXTURE_PRODUCTS := [
 	{"id": "diamond_pack_3", "diamond": 500, "bonus": 60, "first_bonus": false},
 ]
 const FIXTURE_PRICES := {"diamond_pack_1": "RM 4.90", "diamond_pack_2": "RM 19.90", "diamond_pack_3": "RM 49.90"}
+const FIXTURE_PASS_PRODUCTS := [
+	{"id": "season_pass_vip", "pass_kind": "vip", "fallback_diamond": 420},
+	{"id": "season_pass_deluxe", "pass_kind": "deluxe", "fallback_diamond": 1050},
+]
+const FIXTURE_PASS_PRICES := {"season_pass_vip": "RM 41.90", "season_pass_deluxe": "RM 104.90",
+	"season_pass_upgrade": "RM 62.90"}
+const TEX_PASS := preload("res://assets/ui/parchment_kit/chest_closed.png")
 
 var _balance := -1
+var _pass_mode := false
+# 通行证模式：豪华 / 升级立即送几级（服务器给的，写在卡片上）。
+var _bonus_levels := 30
 var _balance_label: Label
 var _row: HBoxContainer
 var _foot: Label
@@ -66,13 +82,24 @@ var _guest_panel: Control = null
 func _ready() -> void:
 	theme = Kit.theme()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pass_mode = bool(get_meta("pass_mode", false))
 	_build()
 	if has_meta("ui_capture_fixture"):
-		_products = FIXTURE_PRODUCTS.duplicate(true)
-		_prices = FIXTURE_PRICES.duplicate()
+		if _pass_mode:
+			var fixture = get_meta("ui_capture_fixture")
+			_products = (fixture as Array).duplicate(true) if fixture is Array and not (fixture as Array).is_empty() \
+				else FIXTURE_PASS_PRODUCTS.duplicate(true)
+			_prices = FIXTURE_PASS_PRICES.duplicate()
+		else:
+			_products = FIXTURE_PRODUCTS.duplicate(true)
+			_prices = FIXTURE_PRICES.duplicate()
 		_render()
 		return
 	_load()
+
+
+func is_pass_mode() -> bool:
+	return _pass_mode
 
 
 func _load() -> void:
@@ -100,7 +127,7 @@ func _load() -> void:
 	if _platform == "steam":
 		_prices = steam_prices(_products)
 		_render()
-		_set_foot(steam_price_note(_steam_wallet, _products, LocaleManager.get_locale().begins_with("en")))
+		_set_foot(steam_price_note(_steam_wallet, _products, LocaleManager.get_locale().begins_with("en"), _pass_mode))
 		return
 	var ids: Array = []
 	for product in _products:
@@ -115,6 +142,8 @@ func _load() -> void:
 
 # 拉档位与余额。失败时把原因写在页脚，返回 false。
 func _load_catalog() -> bool:
+	if _pass_mode:
+		return await _load_pass_catalog()
 	_set_foot(_t("正在读取档位…", "Loading bundles…"))
 	var result: Dictionary = await AccountManager.fetch_iap_catalog(_platform)
 	if not is_inside_tree():
@@ -131,6 +160,40 @@ func _load_catalog() -> bool:
 	_steam_wallet = str(body.get("steam_wallet_currency", ""))
 	_set_foot(_t("钻石由服务器确认后到账。", "Diamonds are added once the server confirms the payment."))
 	return true
+
+
+# 通行证模式的档位：这个人现在能买的（没 VIP：VIP / 豪华；VIP：升级豪华）。不卖时页脚写服务器给的原因。
+func _load_pass_catalog() -> bool:
+	_set_foot(_t("正在读取…", "Loading…"))
+	var result: Dictionary = await AccountManager.fetch_pass_catalog(_platform)
+	if not is_inside_tree():
+		return false
+	if int(result.get("code", 0)) / 100 != 2:
+		_set_foot(str(result.get("error", "")) if not str(result.get("error", "")).is_empty()
+			else _t("读取失败，请稍后再试。", "Could not load. Try again later."))
+		return false
+	var body: Dictionary = result.get("body", {})
+	_load_balance_only()
+	_bonus_levels = int(body.get("bonus_levels", _bonus_levels))
+	_products = body.get("products", [])
+	_steam_wallet = str(body.get("steam_wallet_currency", ""))
+	if not bool(body.get("open", false)):
+		_products = []
+		_render()
+		_set_foot(_t("购买暂未开放。", "Purchases are not open yet."))
+		return false
+	if _products.is_empty():
+		_render()
+		var reason := str(body.get("reason", ""))
+		_set_foot(reason if not reason.is_empty() else _t("现在没有可以购买的通行证。", "Nothing to buy right now."))
+		return false
+	_set_foot(pass_foot_text(LocaleManager.get_locale().begins_with("en")))
+	return true
+
+
+static func pass_foot_text(english: bool) -> String:
+	return "Unlocked for this season once the server confirms the payment." if english \
+		else "付款经服务器确认后，本赛季立即生效。"
 
 
 func _load_balance_only() -> void:
@@ -176,7 +239,8 @@ func _build() -> void:
 	content.add_child(header)
 	var title_slot := HBoxContainer.new()
 	title_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_slot.add_child(Kit.title_banner(_t("钻石宝库", "Diamond vault"), 64.0, 26))
+	title_slot.add_child(Kit.title_banner(_t("开通通行证", "Season Pass") if _pass_mode
+		else _t("钻石宝库", "Diamond vault"), 64.0, 26))
 	header.add_child(title_slot)
 	var wallet_icon := TextureRect.new()
 	wallet_icon.texture = Currency.icon("diamond")
@@ -197,7 +261,9 @@ func _build() -> void:
 	header.add_child(close)
 	UiJuice.pop_in([shell], 0.0, 0.0, 0.88)
 	var subtitle := Label.new()
-	subtitle.text = _t("选择钻石档位 · 每档第一次购买双倍", "Choose a bundle · first purchase of each bundle is doubled")
+	subtitle.text = _t("只对本赛季有效 · VIP 解锁 VIP 奖励轨，不卖任何影响胜负的东西",
+		"This season only · VIP unlocks the VIP reward track; nothing that affects winning") if _pass_mode \
+		else _t("选择钻石档位 · 每档第一次购买双倍", "Choose a bundle · first purchase of each bundle is doubled")
 	subtitle.add_theme_font_size_override("font_size", Tokens.FONT_BODY)
 	subtitle.add_theme_color_override("font_color", Kit.INK_SOFT)
 	content.add_child(subtitle)
@@ -229,6 +295,8 @@ func _render() -> void:
 
 
 func _product_card(product: Dictionary) -> Control:
+	if _pass_mode:
+		return _pass_card(product)
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(195, 225)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -272,6 +340,75 @@ func _product_card(product: Dictionary) -> Control:
 	return card
 
 
+# 通行证模式的卡片：名字、说明、价格键。豪华那张底色金一点。
+func _pass_card(product: Dictionary) -> Control:
+	var kind := str(product.get("pass_kind", ""))
+	var english := LocaleManager.get_locale().begins_with("en")
+	var card := PanelContainer.new()
+	card.name = "Pass_%s" % kind
+	card.custom_minimum_size = Vector2(300, 260)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", Kit.box("card", Vector4(20, 22, 20, 16),
+		Color(1.0, 0.92, 0.72) if kind != "vip" else Color.WHITE))
+	var col := VBoxContainer.new()
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_theme_constant_override("separation", Tokens.GAP_S)
+	card.add_child(col)
+	var icon := TextureRect.new()
+	icon.texture = TEX_PASS
+	icon.custom_minimum_size.y = 64
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	col.add_child(icon)
+	var title := Label.new()
+	title.name = "Title"
+	title.text = pass_title(kind, english)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", Tokens.FONT_TITLE)
+	title.add_theme_color_override("font_color", Color("8a4b12"))
+	col.add_child(title)
+	var detail := Label.new()
+	detail.name = "Detail"
+	detail.text = pass_detail(kind, _bonus_levels, english)
+	detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	detail.custom_minimum_size.x = 250
+	detail.add_theme_font_size_override("font_size", Tokens.FONT_CAPTION)
+	detail.add_theme_color_override("font_color", Kit.INK_SOFT)
+	col.add_child(detail)
+	var button: Button = ACTION_BUTTON.instantiate()
+	var id := str(product.get("id", ""))
+	var price := str(_prices.get(id, ""))
+	button.name = "Buy"
+	button.text = price if not price.is_empty() else _t("暂不可买", "Unavailable")
+	button.disabled = price.is_empty() or _busy
+	button.set_meta("product_id", id)
+	button.custom_minimum_size = Vector2(0, Tokens.TOUCH_MIN)
+	button.pressed.connect(func() -> void: _on_buy(product))
+	Kit.style_plate(button, true)
+	col.add_child(button)
+	return card
+
+
+static func pass_title(kind: String, english: bool) -> String:
+	match kind:
+		"deluxe":
+			return "Deluxe" if english else "豪华版"
+		"upgrade":
+			return "Upgrade to Deluxe" if english else "升级豪华"
+	return "VIP"
+
+
+static func pass_detail(kind: String, bonus_levels: int, english: bool) -> String:
+	match kind:
+		"deluxe":
+			return ("VIP + %d levels right away" if english else "VIP + 立即升 %d 级") % bonus_levels
+		"upgrade":
+			return ("Already VIP · +%d levels right away" if english else "已是 VIP · 立即升 %d 级") % bonus_levels
+	return "Unlock the VIP reward track. Rewards for levels you already reached can be claimed at once." if english \
+		else "解锁 VIP 奖励轨，已经到的等级马上能补领。"
+
+
 # 卡片上基础量下面那一行。首充 = 再给一份基础量，代替平时加送（docs/充值系统设计.md 第二节）。
 static func bonus_text(product: Dictionary, english: bool) -> String:
 	var base := int(product.get("diamond", 0))
@@ -309,7 +446,7 @@ static func money_text(currency: String, amount: int) -> String:
 
 
 # Steam 价格下面那句话：查不到钱包币种时按马币显示，要说明以 Steam 为准；钱包不是这个币种时 Steam 会换算。
-static func steam_price_note(wallet_currency: String, products: Array, english: bool) -> String:
+static func steam_price_note(wallet_currency: String, products: Array, english: bool, pass_mode := false) -> String:
 	if wallet_currency.is_empty():
 		return "Prices shown in RM. The Steam window shows the exact amount before you pay." if english \
 			else "价格按马币显示，实际金额以 Steam 确认窗口为准。"
@@ -319,6 +456,8 @@ static func steam_price_note(wallet_currency: String, products: Array, english: 
 	if not charged.is_empty() and charged != wallet_currency:
 		return "Steam converts this into your wallet currency when you pay." if english \
 			else "Steam 付款时会按汇率换算成你钱包的币种。"
+	if pass_mode:
+		return pass_foot_text(english)
 	return "Diamonds are added once the server confirms the payment." if english else "钻石由服务器确认后到账。"
 
 
@@ -428,19 +567,21 @@ func _buy(product: Dictionary) -> void:
 				return
 			await _show_outcome(confirmed, order_id)
 		"pending":
-			_done(_t("付款处理中，完成后钻石会自动到账。", "Payment pending. Diamonds will be added once it completes."))
+			_done(_t("付款处理中，完成后通行证会自动开通。", "Payment pending. The pass unlocks once it completes.") if _pass_mode
+				else _t("付款处理中，完成后钻石会自动到账。", "Payment pending. Diamonds will be added once it completes."))
 		"cancelled":
 			_done(_t("已取消。", "Cancelled."))
 		"already_owned":
 			# 这一档有一笔付了还没处理完的：先把它交了，再让玩家看余额。
 			await AccountManager.recover_purchases()
 			if is_inside_tree():
-				_done(_t("上一笔付款已重新提交，钻石会自动到账。", "Your previous payment was resubmitted. Diamonds will be added shortly."))
+				_done(_t("上一笔付款已重新提交，稍后自动生效。", "Your previous payment was resubmitted and will apply shortly.") if _pass_mode
+					else _t("上一笔付款已重新提交，钻石会自动到账。", "Your previous payment was resubmitted. Diamonds will be added shortly."))
 				_load_balance_only()
 		"busy":
 			_done(_t("已经有一个付款页开着。", "A payment is already in progress."))
 		"timeout":
-			_done(processing_text(LocaleManager.get_locale().begins_with("en")))
+			_done(processing_text(LocaleManager.get_locale().begins_with("en"), _pass_mode))
 		_:
 			_done(_t("付款没有完成，请稍后再试。", "The payment did not go through. Try again later."))
 
@@ -484,7 +625,7 @@ func _buy_steam(product: Dictionary, web: bool) -> void:
 			# 窗口没出来，玩家选了浏览器：另下一张浏览器确认的单。这一张没人确认，服务器一小时后自己取消。
 			await _buy_steam(product, true)
 		_:
-			_done(processing_text(LocaleManager.get_locale().begins_with("en")))
+			_done(processing_text(LocaleManager.get_locale().begins_with("en"), _pass_mode))
 
 
 func _still_waiting_for_overlay() -> bool:
@@ -516,15 +657,23 @@ func _steam_in_browser(order_id: String, url: String) -> void:
 		if int(result.get("code", 0)) / 100 == 2 and str(body.get("status", "")) != "pending":
 			await _show_outcome(result, order_id)
 			return
-	_done(processing_text(LocaleManager.get_locale().begins_with("en")))
+	_done(processing_text(LocaleManager.get_locale().begins_with("en"), _pass_mode))
 
 
 # 服务器对 confirm 的答复 → 给玩家看的话。拿出来做纯函数，门禁（tools/iap_check）直接测。
 #   kind = credited / processing / cancelled / failed
-static func outcome_of(code: int, body: Dictionary, error: String, english: bool) -> Dictionary:
+static func outcome_of(code: int, body: Dictionary, error: String, english: bool, pass_mode := false) -> Dictionary:
 	if code / 100 == 2:
 		match str(body.get("status", "")):
 			"credited":
+				if bool(body.get("pass_order", false)):
+					# 通行证单：开成了说开了什么；没开成（赛季换了 / 已经是这一档）说改给了多少钻。
+					var tier := int(body.get("pass_tier", 0))
+					if tier > 0:
+						return {"kind": "credited", "text": ("Season Pass %s unlocked!" if english else "已开通：%s！")
+							% pass_title("deluxe" if tier >= 2 else "vip", english)}
+					return {"kind": "credited", "text": ("The pass could not be unlocked, so %s diamonds were added instead."
+						if english else "这次没能开通通行证，已改给等值 %s 钻石。") % Currency.comma(int(body.get("credited", 0)))}
 				return {"kind": "credited", "text": ("+%s diamonds added." if english else "已到账：+%s 钻石。")
 					% Currency.comma(int(body.get("credited", 0)))}
 			"cancelled", "refunded":
@@ -533,29 +682,34 @@ static func outcome_of(code: int, body: Dictionary, error: String, english: bool
 						if english else "测试单已到今日上限，这一笔没有到账。"}
 				return {"kind": "cancelled", "text": "This payment was cancelled." if english else "这笔付款已取消。"}
 			_:
-				return {"kind": "processing", "text": processing_text(english)}
+				return {"kind": "processing", "text": processing_text(english, pass_mode)}
 	# 🔴 0（断网、超时）和 5xx（平台连不上、服务器没配好）都是「处理中」：钱可能已经扣了。
 	if code == 0 or code >= 500:
-		return {"kind": "processing", "text": processing_text(english)}
+		return {"kind": "processing", "text": processing_text(english, pass_mode)}
 	return {"kind": "failed", "text": error if not error.is_empty() else ("Something went wrong." if english else "出错了，请稍后再试。")}
 
 
-static func processing_text(english: bool) -> String:
+static func processing_text(english: bool, pass_mode := false) -> String:
+	if pass_mode:
+		return "Processing. The pass unlocks automatically." if english else "处理中，通行证会自动开通。"
 	return "Processing. Diamonds will be added automatically." if english else "处理中，钻石会自动到账。"
 
 
 func _show_outcome(result: Dictionary, order_id: String) -> void:
 	var body: Dictionary = result.get("body", {}) if result.get("body") is Dictionary else {}
 	var outcome := outcome_of(int(result.get("code", 0)), body, str(result.get("error", "")),
-		LocaleManager.get_locale().begins_with("en"))
+		LocaleManager.get_locale().begins_with("en"), _pass_mode)
 	if body.has("diamond"):
 		_set_balance(int(body["diamond"]))
 		balance_changed.emit(_balance)
 	_done(str(outcome["text"]))
 	match str(outcome["kind"]):
 		"credited":
-			# 首充标记要跟着变：重新拉一次档位（价格不用再问 Google）。
-			if await _load_catalog():
+			if _pass_mode:
+				pass_changed.emit()
+			# 首充标记要跟着变：重新拉一次档位（价格不用再问 Google）。通行证模式：开了 VIP 之后只剩「升级」。
+			await _load_catalog()
+			if is_inside_tree():
 				_render()
 				_set_foot(str(outcome["text"]))
 		"processing":

@@ -148,6 +148,8 @@ async def _begin(player_id: uuid.UUID, client_order_id: uuid.UUID, product_id: s
         return await iap.outcome_of(order.order_id), ""
     sandbox = order.environment == iap.SANDBOX  # 重试时以第一次建单时定的为准
     session = {"usersession": "web", "ipaddress": web_ip} if web_ip else {"usersession": "client"}
+    # 钻石档位写「N Diamonds」；通行证商品写「Season Pass VIP」之类（iap.Product.steam_description）。
+    description, category = item.steam_description()
     try:
         params = await _call("POST", "InitTxn/v3", {
             "orderid": str(order.order_no), "steamid": order.steam_id or steam_id,
@@ -155,7 +157,7 @@ async def _begin(player_id: uuid.UUID, client_order_id: uuid.UUID, product_id: s
             **session,
             "itemid[0]": str(item.tier), "qty[0]": "1",
             "amount[0]": str(order.price_amount if order.price_amount is not None else amount),
-            "description[0]": "%d Diamonds" % item.diamond, "category[0]": "Diamonds",
+            "description[0]": description, "category[0]": category,
         }, sandbox, transport)
         transid = str(params.get("transid") or "")
         steamurl = str(params.get("steamurl") or "")

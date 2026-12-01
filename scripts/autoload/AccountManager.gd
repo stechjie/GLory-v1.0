@@ -1218,6 +1218,12 @@ func send_world_message(body: String, client_msg_id: String,
 	return await _request(HTTPClient.METHOD_POST, "/v1/world/messages", request, true)
 
 
+# 聊天表情（2026-11-30，backend/app/routes/chat.py 的 /v1/me/stickers）：我能用哪些表情 id。
+# {"usable": [1, 2]}。清单里有、这里没有 = 锁着（客户端灰掉）；「要不要解锁」只有服务端知道。
+func fetch_stickers() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/v1/me/stickers", null, true)
+
+
 # --- 举报（backend/app/reports.py）---------------------------------------------------
 #
 # 证据由服务器在举报那一刻复制（世界频道的发言、私聊记录、资料），客户端只报「谁、在哪、为什么」。
@@ -1312,6 +1318,45 @@ func fetch_seven_day_login() -> Dictionary:
 
 func claim_seven_day_login() -> Dictionary:
 	return await _request(HTTPClient.METHOD_POST, "/v1/me/seven-day-login/claim", {}, true)
+
+
+# 赛季通行证（docs/赛季通行证设计.md 第九节）。body.active = false 表示这季没有通行证。
+func fetch_season_pass() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/v1/me/season-pass", null, true)
+
+
+# payload 为空 = 一键领取（含满级宝箱）；{"level": 5, "track": "vip"} = 单格；{"overflow": true} = 满级宝箱。
+func claim_season_pass(payload: Dictionary = {}) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/v1/me/season-pass/claim", payload, true)
+
+
+# 用钻石买通行证等级（设计第十二节）。expect_level = 现在看到的等级：服务器对不上就拒，弱网重试不会买两次。
+# 回执 {levels, cost, diamond, coin, state}，state 是买完之后的整份通行证状态。
+func buy_season_levels(levels: int, expect_level: int) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/v1/me/season-pass/buy-levels",
+		{"levels": levels, "expect_level": expect_level}, true)
+
+
+# 通行证购买窗口（设计第十一节）：这个人现在能买哪几个（VIP / 豪华 / 升级），同 fetch_iap_catalog。
+func fetch_pass_catalog(platform: String) -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/v1/iap/pass-catalog?platform=" + platform.uri_encode(), null, true)
+
+
+# 通行证任务（设计第十节）。body = {"active", "daily": {"tasks", "resets_in_sec", "rerolls_left"},
+# "weekly": {"tasks", "resets_in_sec"}, "seasonal": {"tasks"}}。做完自动加经验，没有领取。
+func fetch_season_tasks() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/v1/me/season-pass/tasks", null, true)
+
+
+# 换掉今天第 slot 个每日任务（每天免费一次、只能换没开始做的）。回执是换完之后的整份任务状态。
+func reroll_season_task(slot: int) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/v1/me/season-pass/tasks/reroll", {"slot": slot}, true)
+
+
+# 回主菜单时调：上次以后新做完的任务，取一次服务器就标成看过。
+# body = {"completed": [{"text_zh", "text_en", "xp"}], "xp"}。
+func season_task_news() -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/v1/me/season-pass/tasks/news", {}, true)
 
 
 # --- 邀请码 / 兑换码（backend/app/invites.py、redeem.py）---------------------------

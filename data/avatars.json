@@ -54,6 +54,12 @@
 			"name": "樱晶蝶语",
 			"name_en": "Sakura Crystal",
 			"source": "res://assets/ui/shop/headframes/pink_sakura.png"
+		},
+		{
+			"id": "avatar_frame_pass_s1_01",
+			"name": "珊瑚礁",
+			"name_en": "Coral Reef",
+			"source": "res://assets/ui/shop/headframes/coral.png"
 		}
 	],
 	"avatars": [

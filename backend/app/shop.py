@@ -88,8 +88,11 @@ CURRENCIES = ("diamond", "coin")
 # mail = 系统邮件的附件（backend/app/mail.py）。那一笔流水同时记 mail_id，指明是哪封。
 # iap / iap_test / refund = 充值正式单、测试单、退款扣回（backend/app/iap.py）。
 # trial_buy / trial_sell = 买种族体验卡、出售体验卡（backend/app/trial.py），order_id 记那一笔的 op_id。
+# season_pass = 赛季通行证领奖与赛季结束补发（backend/app/season_pass.py），note 记赛季号。
+# season_pass_level = 用钻石买通行证等级（同上，第十二节），note 记赛季号和买了几级。
 SOURCES = ("shop", "iap", "iap_test", "grant", "refund", "starter_pick", "match_reward", "mail",
-           "seven_day_login", "pet_draw", "level_reward", "skin_draw", "trial_buy", "trial_sell")
+           "seven_day_login", "pet_draw", "level_reward", "skin_draw", "trial_buy", "trial_sell",
+           "season_pass", "season_pass_level")
 
 
 class ShopRejected(RuntimeError):

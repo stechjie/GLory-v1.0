@@ -25,6 +25,9 @@ const ChatText := preload("res://scripts/multiplayer/ChatText.gd")
 const RateLimitService := preload("res://scripts/multiplayer/RateLimitService.gd")
 const NetworkConfig := preload("res://scripts/multiplayer/NetworkConfig.gd")
 const RoomChatLog := preload("res://scripts/multiplayer/RoomChatLog.gd")
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
+const BattleCard := preload("res://scripts/multiplayer/BattleCard.gd")
+const RoomService := preload("res://scripts/multiplayer/RoomService.gd")
 
 const CHECK_NAME := "chat"
 
@@ -64,10 +67,13 @@ const EXPECTED_IDS := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 # 协议号钉子之前停在 42（43 那次没跟），这次一起跟回来。
 # 2026-11-07 队友棋盘：加 `_rpc_team_prep_board_submit` / `_rpc_team_prep_board_request` / `_rpc_team_prep_board`
 # → 77 -> 80、协议 -> 46、指纹变了（45 那次签名已变、钉子没跟，这次一起跟回来）。
-const PINNED_RPC_COUNT := 80
 # 2026-11-18 战斗排名奖励：协议 -> 47，没加 / 改 @rpc，数量和指纹不动。
-const PINNED_RPC_PROTOCOL := 47
-const PINNED_RPC_SIGNATURES := "5b608249e9263387"
+# 2026-11-30 聊天表情：加 `_rpc_team_chat_sticker_submit` / `_rpc_team_chat_sticker` → 协议 -> 49。
+# 🔴 这次又发现钉子没跟：v48 加了 `_rpc_team_set_ai_level`（80 -> 81）却没改这三行，
+# 门禁照样白绿（数量对不上 → 只判 protocol != 47 → 48 当然不等于 47）。这次按实测一起改到 83 / 49。
+const PINNED_RPC_COUNT := 83
+const PINNED_RPC_PROTOCOL := 49
+const PINNED_RPC_SIGNATURES := "7437a47a6efa78f2"
 
 var _h: CheckHarness
 
@@ -101,7 +107,93 @@ func _ready() -> void:
 	_case_room_chat_log_lifecycle()
 	_case_room_chat_log_wired()
 	_case_world_cache_reconcile()
+	_case_sticker_rpc_and_limits()
+	_case_sticker_seat_permission()
+	_case_sticker_catalog_and_log()
 	_h.finish(get_tree())
+
+
+# --- 聊天表情（2026-11-30，docs/聊天系统设计.md「表情」一节）--------------------------------
+#
+# 失败模式全都**不报错**：
+#   · 提交 RPC 带了 slot → 能以队友的名义发表情；
+#   · 战斗服务器不查名片 → 改过的客户端能发没解锁的表情（白嫖付费内容）；
+#   · 换座不搬 seat_stickers → 换完座一个表情都发不了，坐进旧座位的人能用别人解锁的；
+#   · 客户端节流比服务端松 → 发出去的表情被服务端静默丢掉；
+#   · 前后端类型词不一致 → 私聊 / 世界频道的表情显示成「[表情：开心]」一行字。
+
+func _case_sticker_rpc_and_limits() -> void:
+	_h.item()
+	var src := FileAccess.get_file_as_string(NETWORK_SERVICE_PATH)
+	var expected := "func _rpc_team_chat_sticker_submit(sticker_id: int, team_only: bool) -> void:"
+	_h.expect(src.contains(expected), "sticker_submit_signature_changed",
+		"`_rpc_team_chat_sticker_submit` 必须**只收 sticker_id 和 team_only**，座位号由服务端从 sender 反查。")
+	var start := src.find(expected)
+	var stop := src.find("\n@rpc(", start + expected.length())
+	var body := src.substr(start, stop - start) if start >= 0 and stop > start else ""
+	_h.expect(body.contains("_rate_ok(sender, \"chat_sticker\", false)"), "sticker_rate_limit_not_called",
+		"服务端的 `_rpc_team_chat_sticker_submit` 必须调 `_rate_ok(sender, \"chat_sticker\", false)`（软限）。")
+	_h.expect(body.contains("seat_may_send_sticker(room, slot, sticker_id)"), "sticker_server_not_checking_card",
+		"🔴 服务端转发表情之前必须按座位名片判能不能发（seat_may_send_sticker）—— 不判就是白嫖解锁表情。")
+	_h.expect(body.contains("chat_recipients(room, slot, team_only)"), "sticker_scope_not_routed",
+		"表情要按 chat_recipients 转（team_only 时敌方收不到），同短语与文字。")
+	_h.expect(RateLimitService.LIMITS.has("chat_sticker"), "sticker_rate_limit_missing",
+		"RateLimitService.LIMITS 里没有 chat_sticker —— allow() 会静默退回默认额度 20。")
+	var interval := float(NetworkService.STICKER_SEND_MIN_INTERVAL_SEC)
+	var limit := int(RateLimitService.LIMITS.get("chat_sticker", 0))
+	_h.expect(interval * limit >= RateLimitService.WINDOW_SEC, "sticker_interval_looser_than_server",
+		"客户端每 %.1f 秒放行一个表情，服务端每 %.0f 秒只收 %d 个 —— 多出来的会被静默丢掉。"
+			% [interval, RateLimitService.WINDOW_SEC, limit])
+
+
+func _case_sticker_seat_permission() -> void:
+	var free_id := 1
+	var locked_id := 2
+	var room := {"seat_stickers": {0: [free_id], 3: [free_id, locked_id]}}
+	_h.item()
+	_h.expect(NetworkService.seat_may_send_sticker(room, 0, free_id), "sticker_owned_refused",
+		"座位名片上有的表情应该能发")
+	_h.expect(not NetworkService.seat_may_send_sticker(room, 0, locked_id), "sticker_unowned_allowed",
+		"🔴 座位名片上没有的表情（没解锁）不该能发")
+	_h.expect(NetworkService.seat_may_send_sticker(room, 3, locked_id), "sticker_owned_refused",
+		"解锁了的人应该能发")
+	_h.expect(not NetworkService.seat_may_send_sticker(room, 1, free_id), "sticker_no_card_allowed",
+		"没有名片表情列表的座位（旧名片）一个都不该能发")
+	_h.expect(not NetworkService.seat_may_send_sticker(room, 3, 9999), "sticker_unknown_allowed",
+		"清单里没有的 id 不该能发")
+	_h.item()
+	_h.expect(RoomService.SEAT_SLOT_MAPS.has("seat_stickers"), "sticker_seat_map_missing",
+		"seat_stickers 不在 RoomService.SEAT_SLOT_MAPS 里：换座不跟人走、离座不清。")
+	var card := BattleCard._clean({"stickers": [1, 2.0, 2, 2.5, "3", true, -4, 0]})
+	_h.expect(BattleCard.stickers_of(card) == [1, 2], "sticker_card_not_sanitized",
+		"名片上的表情列表要清洗成去重的正整数，实际 %s" % str(BattleCard.stickers_of(card)))
+
+
+func _case_sticker_catalog_and_log() -> void:
+	_h.item()
+	var chat_py := FileAccess.get_file_as_string("res://backend/app/chat.py")
+	_h.expect(chat_py.contains("STICKER_KIND = \"%s\"" % StickerCatalog.KIND), "sticker_kind_drift",
+		"消息类型词两边不一致了（backend/app/chat.py 的 STICKER_KIND vs StickerCatalog.KIND）。")
+	var ids := StickerCatalog.ids()
+	_h.expect(not ids.is_empty() and StickerCatalog.is_valid_id(ids[0]), "sticker_catalog_empty",
+		"data/stickers.json 读不到或是空的")
+	for sticker_id in ids:
+		_h.expect(not StickerCatalog.display_name(sticker_id, false).is_empty()
+				and not StickerCatalog.display_name(sticker_id, true).is_empty(),
+			"sticker_name_missing", "表情 %d 缺中文或英文名" % sticker_id)
+		_h.expect(StickerCatalog.texture(sticker_id) != null, "sticker_texture_missing",
+			"表情 %d 的图读不到（source 写错，或者没导入）" % sticker_id)
+	_h.expect(StickerCatalog.label(9999, false) == "[表情]", "sticker_bad_id_label",
+		"不认识的表情 id 要显示成「[表情]」，不能是空串")
+	_h.item()
+	var entry := RoomChatLog.make_entry(2, 0, "", false, 0, {}, {"player_name": "我"}, 1, false, {}, ids[0])
+	_h.expect(RoomChatLog.is_sticker_entry(entry), "sticker_entry_not_logged",
+		"房间里收到的表情要在聊天记录里留一条（用户 2026-11-30 定）")
+	_h.expect(RoomChatLog.line_text(entry, false).ends_with(StickerCatalog.label(ids[0], false)),
+		"sticker_line_text_wrong", "记录里那一行应该是「名字：[表情：xx]」，实际 %s"
+			% RoomChatLog.line_text(entry, false))
+	_h.expect(RoomChatLog.make_entry(2, 0, "", false, 0, {}, {}, 1, false, {}, 9999).is_empty(),
+		"sticker_bad_id_logged", "清单里没有的表情 id 不该记进聊天记录")
 
 
 # --- 7. 🔴 客户端与后端的跨语言常量 ---------------------------------------------
@@ -883,9 +975,15 @@ func _case_chat_scope_routing() -> void:
 	_h.expect(_chat_fn_body(prep, "func _send_chat_phrase(phrase_id: int) -> void:")
 			.contains("team_send_phrase(phrase_id, _chat_team_only)"),
 		"prep_phrase_scope_not_sent", "备战期发短语时没有带上范围开关")
-	_h.expect(_chat_fn_body(prep, "func _open_text_input() -> void:")
+	# 2026-11-30 聊天表情：打字与表情共用一个输入条，发送挪进了 _present_chat_input（「打字」与
+	# 「表情」两个入口都走它）。两条都要带范围开关 —— 表情漏带的话，备战期发的表情默认全房间、对面也看得到。
+	_h.expect(_chat_fn_body(prep, "func _open_text_input() -> void:").contains("_present_chat_input(")
+			and _chat_fn_body(prep, "func _present_chat_input(sticker_first: bool) -> void:")
 			.contains("team_send_text(text, _chat_team_only)"),
 		"prep_text_scope_not_sent", "备战期打字发送时没有带上范围开关")
+	_h.expect(_chat_fn_body(prep, "func _present_chat_input(sticker_first: bool) -> void:")
+			.contains("team_send_sticker(sticker_id, _chat_team_only)"),
+		"prep_sticker_scope_not_sent", "备战期发表情时没有带上范围开关")
 	var lobby := FileAccess.get_file_as_string("res://scenes/menu/Team3v3Lobby.gd")
 	_h.expect(lobby.contains("NetworkService.team_send_phrase(phrase_id)")
 			and lobby.contains("NetworkService.team_send_text(text)"),

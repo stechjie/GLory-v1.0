@@ -29,6 +29,7 @@ signal shop_requested           # 右侧「商店」：进入商城
 signal diamond_shop_requested   # 顶部钻石 +：直接进入钻石档位
 signal bag_requested            # 右上角「背包」：进入背包
 signal mail_requested           # 右上角「邮件」：进入邮箱（docs/邮件系统设计.md）
+signal season_pass_requested    # 右上角「通行证」：进入赛季通行证（docs/赛季通行证设计.md）
 
 var _tutorial_casual_target: Button
 var _tutorial_profile_target: Button
@@ -137,6 +138,9 @@ const TEX_MAIL := preload("res://assets/ui/main_menu_v2/mail.png")
 # 千分位与商城、邮件共用这一份（两处显示同一个数，格式不一样很显眼）。
 const Currency := preload("res://scripts/account/Currency.gd")
 const TEX_BAG := preload("res://assets/ui/main_menu_v2/bag.png")
+# 赛季通行证入口先借用升级奖励的宝箱图（还没有专门的图标）。
+const TEX_SEASON_PASS := preload("res://assets/ui/parchment_kit/chest_closed.png")
+const SeasonTaskNews := preload("res://scripts/account/SeasonTaskNews.gd")
 const TEX_SETTINGS := preload("res://assets/ui/main_menu_v2/settings.png")
 const TEX_FRIENDS := preload("res://assets/ui/main_menu_v2/friends.png")
 const TEX_CHAT := preload("res://assets/ui/main_menu_v2/chat.png")
@@ -203,6 +207,9 @@ var _friends_dot: Label
 var _news_dot: Label
 var _login_claimable := false
 var _mail_dot: Label
+# 赛季通行证入口（图、字、热区）与红点。这季没有通行证时整组隐藏（_refresh_season_pass）。
+var _season_pass_nodes: Array[CanvasItem] = []
+var _season_pass_dot: Label
 # 9.27：商店 / 公告图标内的实时预览。
 var _shop_preview: Control
 var _shop_preview_timer: Timer
@@ -269,6 +276,7 @@ func _ready() -> void:
 	_refresh_wallet()
 	_refresh_progression()
 	_refresh_login_dot()
+	_refresh_season_pass()
 	# 9.17 反馈第 6 条：朋友申请的红点与提示音。
 	#
 	# ★ 这一行**曾经漏掉了** —— `_refresh_friend_requests()` 连同红点都写好了，却没人调它，
@@ -447,6 +455,15 @@ func _build() -> void:
 	_ink(bag_text)
 	var bag_hit := _add_hit(Vector2(1342, 16), Vector2(102, 98), _emit_bag, "right")
 	_anim_group([bag_tex, bag_text], bag_hit, 1, 0.04)
+	# 赛季通行证：背包左边（docs/赛季通行证设计.md）。先藏着，拉到「这季有通行证」才显示。
+	var pass_tex := _add_texture(TEX_SEASON_PASS, Vector2(1238, 14), Vector2(90, 74), "right")
+	var pass_text := _add_label(_menu_text("通行证", "Pass"), Vector2(1232, 76), Vector2(102, 24), 18, "right")
+	_ink(pass_text)
+	_season_pass_dot = _add_dot(Vector2(1308, 10), "right")
+	var pass_hit := _add_hit(Vector2(1232, 16), Vector2(102, 98), _emit_season_pass, "right")
+	_anim_group([pass_tex, pass_text, _season_pass_dot], pass_hit, 1, 0.0)
+	_season_pass_nodes = [pass_tex, pass_text, pass_hit]
+	_set_season_pass_visible(false)
 	var mail_tex := _add_texture(TEX_MAIL, Vector2(1452, 14), Vector2(102, 102), "right")
 	var mail_text := _add_label(_menu_text("邮件", "Mail"), Vector2(1462, 69), Vector2(73, 24), 18, "right")
 	_ink(mail_text)
@@ -1234,6 +1251,48 @@ func _emit_shop() -> void:
 
 func _emit_bag() -> void:
 	bag_requested.emit()
+
+
+func _emit_season_pass() -> void:
+	season_pass_requested.emit()
+
+
+func _set_season_pass_visible(shown: bool) -> void:
+	for node in _season_pass_nodes:
+		if node != null and is_instance_valid(node):
+			node.visible = shown
+	if not shown and _season_pass_dot != null and is_instance_valid(_season_pass_dot):
+		_season_pass_dot.visible = false
+
+
+# 这季有没有通行证、有没有能领的（红点）。拉不到就保持隐藏 —— 入口点进去也是空的。
+func _refresh_season_pass() -> void:
+	if not AccountManager.is_logged_in():
+		return
+	var result: Dictionary = await AccountManager.fetch_season_pass()
+	if not is_inside_tree() or _season_pass_nodes.is_empty():
+		return
+	if int(result.get("code", 0)) / 100 != 2:
+		return
+	var body: Dictionary = result.get("body", {})
+	var active := bool(body.get("active", false))
+	_set_season_pass_visible(active)
+	if active and _season_pass_dot != null and is_instance_valid(_season_pass_dot):
+		var overflow: Dictionary = body.get("overflow", {})
+		_season_pass_dot.visible = int(body.get("claimable", 0)) > 0 or int(overflow.get("available", 0)) > 0
+	if active:
+		_show_task_news()
+
+
+# 打完对局回来：上次以后新做完的通行证任务弹一条 toast（scripts/account/SeasonTaskNews.gd）。
+# 拉不到就算了 —— 经验早在结算时加好了，这只是告诉一声。
+func _show_task_news() -> void:
+	var result: Dictionary = await AccountManager.season_task_news()
+	if not is_inside_tree() or int(result.get("code", 0)) / 100 != 2:
+		return
+	var body: Dictionary = result.get("body", {})
+	var english := LocaleManager.get_locale().begins_with("en")
+	GloryToastScript.show_text(SeasonTaskNews.text(body.get("completed", []), int(body.get("xp", 0)), english))
 
 # 拉余额。失败就**保持 "—"**，不要退回 0：0 是个看起来正常的错值。
 func _refresh_progression() -> void:

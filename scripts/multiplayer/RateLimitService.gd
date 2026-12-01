@@ -76,6 +76,11 @@ const LIMITS := {
 	# 同样要满足 间隔 × 额度 ≥ 窗口（6 × 2 ≥ 10），否则诚实客户端会被服务端静默丢包。
 	# **不计 strike**（调用处传 count_strike=false），理由同 chat_text。
 	"chat_voice": 2,
+	# 聊天表情（2026-11-30）：10 秒窗口 3 条，同自由文字。表情会顶替头像 3 秒，
+	# 再快就是在头像上放幻灯片（皇室战争那种「赢了连发笑脸」）。客户端那边
+	# STICKER_SEND_MIN_INTERVAL_SEC 是 4 秒，满足 间隔 × 额度 ≥ 窗口（4 × 3 ≥ 10）。
+	# **不计 strike**（调用处传 count_strike=false），理由同 chat_text。
+	"chat_sticker": 3,
 	# 语音钥匙（docs/语音LiveKit方案.md）：正常一局只要几次（开语音、换队、断线重连）；
 	# 客户端连不上时按 2 / 4 / 8 / 15 / 30 秒退避重试，10 秒 5 次足够。
 	# **不计 strike**（调用处传 count_strike=false）：重试是网络不好，不是攻击。

@@ -33,6 +33,8 @@ signal pet_draw_requested
 signal wish_requested(skin_id: String)
 # 外观页冰雪棋盘「去活动」：Main 打开「新闻 / 活动」并落在活动页签的七日登录。
 signal events_requested
+# 外观页珊瑚棋盘「去通行证」（2026-12-01，第 1 季通行证免费轨 Lv50）：Main 打开赛季通行证页。
+signal season_pass_requested
 # 棋子页：集齐一族后点「去备战」。Main 打开备战页的种族页签并高亮这一族。
 signal prep_races_requested(race: String)
 
@@ -127,6 +129,9 @@ const CATEGORY_DIAMONDS := "diamonds"
 const CATEGORY_UNITS := "unit"
 # 外观页里冰雪棋盘的获取途径是七日登录（活动页），不是祈愿
 const ICE_SKIN := "prep_skin_ice"
+# 只能从赛季通行证拿的棋盘皮肤（shop.json 里 enabled=false）。和 PetScreen.ACTIVITY_SKINS、
+# Main._show_skin_acquisition 是同一份名单，加一张三处一起加。
+const PASS_SKINS := ["prep_skin_coral"]
 # 宠物 / 外观页卡片上的「去召唤」「去祈愿」「去活动」不是商品：id 加这个前缀，跟服务端目录里的 id 永不撞
 const PSEUDO_ITEM_PREFIX := "acquire:"
 # 皮肤祈愿（docs/樱花祈愿.md）：钻石抽碎片，集满解锁那张棋盘皮肤。每张一个分类，页面只是入口横幅，
@@ -1179,6 +1184,9 @@ func _card(item: Dictionary) -> Control:
 			"event":
 				button.text = _t("去活动", "View event")
 				button.pressed.connect(func() -> void: events_requested.emit())
+			"pass":
+				button.text = _t("去通行证", "Season pass")
+				button.pressed.connect(func() -> void: season_pass_requested.emit())
 			_:
 				button.text = _t("暂未开放", "Coming soon")
 				button.disabled = true
@@ -1524,6 +1532,8 @@ func _skin_items() -> Array:
 			acquire = "wish"
 		elif skin_id == ICE_SKIN:
 			acquire = "event"
+		elif skin_id in PASS_SKINS:
+			acquire = "pass"
 		out.append({
 			"id": PSEUDO_ITEM_PREFIX + skin_id,
 			"kind": CATEGORY_SKINS,
@@ -1544,6 +1554,8 @@ func _acquire_source_text(acquire: String) -> String:
 			return _t("祈愿获得", "From wishes")
 		"event":
 			return _t("七日登录获得", "Seven-day event")
+		"pass":
+			return _t("赛季通行证获得", "From the season pass")
 	return _t("暂未开放", "Not available yet")
 
 

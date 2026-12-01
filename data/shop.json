@@ -15,6 +15,8 @@
 
 	"_skin_draw_note": "樱花棋盘（shop_prep_skin_sakura）、夜荧光棋盘（shop_prep_skin_nightwisp）enabled=false 不直接卖：商城祈愿抽碎片，集满 10 片自动解锁（backend/app/skin_draw.py）。登记在这里是为了让它要归属才能用 —— 删掉哪一条，那张皮肤就变成免费的，而抽奖接口会直接报错拒绝（不收钱卖空气）。",
 
+	"_pass_note": "pass_s1_* 是第 1 季赛季通行证的奖励（data/season_pass.json，2026-12-01）：珊瑚棋盘、珊瑚礁头像框、5 个珊瑚表情，enabled=false 不在商城卖。登记在这里是为了让它们要归属才能用 —— 删掉哪一条，那样东西就变成人人免费，通行证配置也会整份拒绝（奖励里的外观必须在这个文件里）。",
+
 	"items": [
 		{"id": "shop_unit_human_militia", "kind": "unit", "grants": "unit:human_militia", "currency": "coin", "price": 0, "enabled": false, "name": "民兵", "name_en": "Militia"},
 		{"id": "shop_unit_human_merchant", "kind": "unit", "grants": "unit:human_merchant", "currency": "coin", "price": 0, "enabled": false, "name": "商人", "name_en": "Merchant"},
@@ -118,6 +120,86 @@
 			"enabled": false,
 			"name": "冰雪七日头像框",
 			"name_en": "Frost Seven-Day Frame"
+		},
+		{
+			"id": "event_sticker_002",
+			"kind": "sticker",
+			"grants": "sticker_002",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "赞",
+			"name_en": "Thumbs up"
+		},
+		{
+			"id": "pass_s1_prep_skin_coral",
+			"kind": "prep_skin",
+			"grants": "prep_skin_coral",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "珊瑚棋盘",
+			"name_en": "Coral Board"
+		},
+		{
+			"id": "pass_s1_frame_coral",
+			"kind": "avatar_frame",
+			"grants": "preset:avatar_frame_pass_s1_01",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "珊瑚礁",
+			"name_en": "Coral Reef"
+		},
+		{
+			"id": "pass_s1_sticker_003",
+			"kind": "sticker",
+			"grants": "sticker_003",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "海马点赞",
+			"name_en": "Seahorse Like"
+		},
+		{
+			"id": "pass_s1_sticker_004",
+			"kind": "sticker",
+			"grants": "sticker_004",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "水母哭哭",
+			"name_en": "Jelly Tears"
+		},
+		{
+			"id": "pass_s1_sticker_005",
+			"kind": "sticker",
+			"grants": "sticker_005",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "海龟好耶",
+			"name_en": "Turtle Yay"
+		},
+		{
+			"id": "pass_s1_sticker_006",
+			"kind": "sticker",
+			"grants": "sticker_006",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "寄居蟹冲呀",
+			"name_en": "Crab Charge"
+		},
+		{
+			"id": "pass_s1_sticker_007",
+			"kind": "sticker",
+			"grants": "sticker_007",
+			"currency": "diamond",
+			"price": 0,
+			"enabled": false,
+			"name": "鳐鱼得意",
+			"name_en": "Smug Manta"
 		},
 		{
 			"id": "shop_frame_emerald",

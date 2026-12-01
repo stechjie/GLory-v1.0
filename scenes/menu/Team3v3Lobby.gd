@@ -699,6 +699,10 @@ var _slot_plates: Array = []
 # 木环底图原先 `_add_texture(TEX_SLOT, ...)` 的返回值直接丢掉了，改不动它。
 var _slot_bases: Array = []
 var _slot_frame_bases: Array = []
+# 聊天表情顶替头像的那一层（2026-11-30），每个席位一个，平时藏着。
+var _slot_stickers: Array = []
+# 表情图多大：比头像（106）大一圈、比框盒（160）小，盖住头像和框的内圈，不压到下面的铭牌字。
+const SLOT_STICKER_SIZE := Vector2(128, 128)
 var _room_title_plate: TextureRect
 var _start_status_lbl: Label
 var _room_id_lbl: Label
@@ -745,6 +749,9 @@ func _ready() -> void:
 		RealtimeService.message_received.connect(_on_presence_push)
 	if not NetworkService.room_chat_log.entry_added.is_connected(_on_chat_logged):
 		NetworkService.room_chat_log.entry_added.connect(_on_chat_logged)
+	# 聊天表情顶替头像（2026-11-30）：有人发了就马上画上去，到点由 _refresh_speaking 那个计时器换回来。
+	if not NetworkService.seat_stickers_shown.changed.is_connected(_refresh_seat_stickers):
+		NetworkService.seat_stickers_shown.changed.connect(_refresh_seat_stickers)
 	_build()
 	_refresh()
 	var friends_timer := Timer.new()
@@ -845,6 +852,8 @@ func _exit_tree() -> void:
 		NetworkService.team_start_requested.disconnect(_on_team_start_requested)
 	if NetworkService.room_chat_log.entry_added.is_connected(_on_chat_logged):
 		NetworkService.room_chat_log.entry_added.disconnect(_on_chat_logged)
+	if NetworkService.seat_stickers_shown.changed.is_connected(_refresh_seat_stickers):
+		NetworkService.seat_stickers_shown.changed.disconnect(_refresh_seat_stickers)
 	if _voice_controls != null:
 		_voice_controls.teardown()
 
@@ -951,6 +960,7 @@ func _build() -> void:
 	_slot_plates.resize(6)
 	_slot_bases.resize(6)
 	_slot_frame_bases.resize(6)
+	_slot_stickers.resize(6)
 	for i in 6:
 		_build_slot(i)
 
@@ -1040,6 +1050,15 @@ func _build_slot(index: int) -> void:
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	frame.visible = false
 	_slot_frames[index] = frame
+	# 聊天表情（2026-11-30）：有人发表情时，这块整个顶替头像 + 框（用户口径「直接顶替头像框的位置」）。
+	# 盖在框上面、铭牌下面（铭牌后加，画在它上面）—— 房主 / 准备那几个字照样看得见。
+	# 必须在 _build 期建好并 _track 登记，理由见 _build_phrase_panel 顶部那段（_layout 只摆登记过的控件）。
+	var sticker := _add_texture(null, pos + SLOT_DISC_CENTER - SLOT_STICKER_SIZE * 0.5, SLOT_STICKER_SIZE)
+	sticker.name = "SeatSticker%s" % SLOT_LABELS[index]
+	sticker.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	sticker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sticker.visible = false
+	_slot_stickers[index] = sticker
 	# ★★ 10.02 三轮：把框挪到**头像前面**（= 画在头像下面），与默认圆盘的层次一致。
 	# `_add_texture` 是 `add_child()`，后加的盖在上面；框盖在头像上时，它那道圆的
 	# 内孔会把头像的边缘切掉一圈 —— 内孔是圆的、头像也是圆的，两个圆只要圆心/半径
@@ -1358,6 +1377,8 @@ func _refresh() -> void:
 		_selftest_btn.visible = selftest_available() and not _online()
 	_sync_ai_level_menu(states, is_host_seat)
 	_refresh_spectators()
+	# 上面重设了头像与框（_apply_slot_frame）：正在顶着表情的席位要接着顶着。
+	_refresh_seat_stickers()
 
 
 # 第 4 条：把席位框换成玩家在大厅佩戴的头像框（10.01）。
@@ -1760,6 +1781,8 @@ const ChatPhrases := preload("res://scripts/multiplayer/ChatPhrases.gd")
 # 自由文字（批次 D）：输入条贴在屏幕顶部，理由见 ChatInputBar.gd 顶部（手机键盘）。
 const ChatInputBar := preload("res://ui/components/ChatInputBar.gd")
 const VoiceClipRow := preload("res://ui/components/VoiceClipRow.gd")
+# 聊天表情（2026-11-30）：输入条上的「表情」+ 席位头像顶替（_refresh_seat_stickers）。
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
 
 # 短语面板的样式与控件**直接复用备战期那套**（PrepWidgets），不是照着抄一份参数。
 # 它是「全静态、不持任何界面状态」的工具箱，且 make_menu_button 的注释写着
@@ -1876,6 +1899,51 @@ const SPEAKING_REFRESH_SEC := 0.2
 func _refresh_speaking() -> void:
 	for slot in _slot_avatars.size():
 		VoiceControls.show_speaking_mic(_slot_avatars[slot], VoiceService.slot_speaking(slot))
+	# 表情到点了换回头像：搭这个 0.2 秒的计时器，不另开一个。
+	_refresh_seat_stickers()
+
+
+# 聊天表情顶替头像（2026-11-30，状态在 NetworkService.seat_stickers_shown）。
+#
+# 🔴 只动 self_modulate，不动 visible / modulate：_refresh() 每次同步房间状态都会重设头像与框的
+# visible / modulate（_apply_slot_frame 还会重新摆框），两边都去改同一个属性就会互相冲掉。
+# self_modulate 只有这里改，而且不影响子节点 —— 头像上的「正在说话」小麦克风照样亮。
+func _refresh_seat_stickers() -> void:
+	if _slot_stickers.size() < 6:
+		return
+	var states := _states()
+	var profiles: Dictionary = NetworkService.spectate_state.get("seat_profiles", {}) if _spectating() \
+		else NetworkService.team_seat_profiles
+	for i in 6:
+		var sticker: TextureRect = _slot_stickers[i]
+		if sticker == null:
+			continue
+		var sticker_id := NetworkService.seat_stickers_shown.active(i)
+		var seated := i < states.size() and str(states[i]) in ["player", "settling"]
+		# 被「屏蔽留言」的人：聊天记录里藏起来了，头像上也不顶。
+		if sticker_id > 0 and (not seated or NetworkService.room_chat_log.is_muted(i, profiles)):
+			sticker_id = 0
+		var texture: Texture2D = StickerCatalog.texture(sticker_id) if sticker_id > 0 else null
+		var on := texture != null
+		if on and sticker.texture != texture:
+			sticker.texture = texture
+			_pop_in(sticker)
+		sticker.visible = on
+		var hidden_alpha := 0.0 if on else 1.0
+		for layer in [_slot_avatars[i], _slot_frames[i], _slot_frame_bases[i]]:
+			if layer != null and (layer as CanvasItem).self_modulate.a != hidden_alpha:
+				(layer as CanvasItem).self_modulate.a = hidden_alpha
+		if not on:
+			sticker.texture = null
+
+
+# 表情冒出来时弹一下（缩放 0.6 → 1.08 → 1），一眼看得出「他刚发了个表情」。
+func _pop_in(node: Control) -> void:
+	node.pivot_offset = node.size * 0.5
+	node.scale = Vector2(0.6, 0.6)
+	var tween := create_tween()
+	tween.tween_property(node, "scale", Vector2(1.08, 1.08), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_property(node, "scale", Vector2.ONE, 0.08)
 
 func _place_voice_button(button: Button, pos: Vector2, size: Vector2) -> void:
 	# 同短语按钮：清掉 make_menu_button 设的最小尺寸，否则窗口缩小时被顶回原尺寸（见 _build_phrase_panel）。
@@ -2039,8 +2107,11 @@ func _open_text_input() -> void:
 		ChatInputBar.new().present(self, func(text: String) -> String:
 				return NetworkService.spectate_send_text(text), {})
 		return
+	# 聊天表情（2026-11-30）：输入条上多一颗「表情」。大厅只发全部（同文字）。观战者不能发表情（上面那条路）。
 	ChatInputBar.new().present(self, func(text: String) -> String:
-			return NetworkService.team_send_text(text))
+			return NetworkService.team_send_text(text),
+		{"on_sticker": func(sticker_id: int) -> String:
+			return NetworkService.team_send_sticker(sticker_id)})
 
 
 # 消息标签的字号（_build_chat_box 建标签用的也是它）。

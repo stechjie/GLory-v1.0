@@ -125,6 +125,7 @@ func _case_skins_page() -> void:
 		"acquire:prep_skin_sakura": ["使用", false],
 		"acquire:prep_skin_nightwisp": ["去祈愿", false],
 		"acquire:prep_skin_ice": ["去活动", false],
+		"acquire:prep_skin_coral": ["去通行证", false],
 	}
 	for item_id in expect:
 		if not PrepSkin.has_skin(str(item_id).trim_prefix("acquire:")):
@@ -144,6 +145,12 @@ func _case_skins_page() -> void:
 	if actions.get("acquire:prep_skin_ice") != null:
 		(actions["acquire:prep_skin_ice"] as Button).pressed.emit()
 		_h.expect(events[0] == 1, "events_not_requested", "冰雪「去活动」没有发 events_requested")
+	# 2026-12-01 珊瑚棋盘只能从通行证拿：按钮要通到通行证页，而不是「暂未开放」。
+	var passes := [0]
+	shop.connect("season_pass_requested", func() -> void: passes[0] += 1)
+	if actions.get("acquire:prep_skin_coral") != null:
+		(actions["acquire:prep_skin_coral"] as Button).pressed.emit()
+		_h.expect(passes[0] == 1, "season_pass_not_requested", "珊瑚「去通行证」没有发 season_pass_requested")
 	var side := shop.find_child("WishSide", true, false) as Control
 	_h.expect(side != null and side.is_visible_in_tree(), "wish_side_hidden", "外观页右边没有祈愿入口")
 	for skin_id in ["prep_skin_sakura", "prep_skin_nightwisp"]:

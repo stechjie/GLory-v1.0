@@ -162,7 +162,9 @@ var _skin_sold: Dictionary = {}    # 商城里卖的皮肤 id -> true
 var _skin_owned: Dictionary = {}   # 买过的内容 id -> true
 var _skin_trials: Dictionary = {}  # 正在体验的皮肤 id -> 到期时间（体验卡）
 var _skin_busy := false
-const ACTIVITY_SKINS := ["prep_skin_ice", "prep_skin_sakura", "prep_skin_nightwisp"]
+# 不在商城卖、只能从别处拿（七日登录 / 祈愿 / 赛季通行证）的皮肤：商城目录里没有它们，不列在这里会被当成免费。
+# prep_skin_coral = 第 1 季通行证免费轨 Lv50（2026-12-01），名单同 ShopScreen.PASS_SKINS。
+const ACTIVITY_SKINS := ["prep_skin_ice", "prep_skin_sakura", "prep_skin_nightwisp", "prep_skin_coral"]
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
