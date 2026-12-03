@@ -100,9 +100,10 @@ func run() -> void:
 	h.expect(plane.mesh.size == bounds.size and plane.position.x == 0.0 and plane.position.z == 0.0,"lane_bounds","Wave geometry remains inside the supplied lane")
 	var origin: Vector2 = plane.material_override.get_shader_parameter("origin_uv")
 	h.expect(origin.is_equal_approx(Vector2(2.5/3.0,5.5/6.0)),"wave_origin","Wave originates at final enemy rather than lane center")
-	# 11.14：第 21 回合横路 + 皮肤扫光。光幕沿 x 推、转 90°；四种皮肤都能起扫光，块照样 1.05 秒内释放。
+	# 11.14：第 21 回合横路 + 皮肤扫光。光幕沿 x 推、转 90°；每种皮肤都能起扫光，块照样 1.05 秒内释放。
+	# 12-03 加 bubble（珊瑚）。
 	var sweeps: Array = []
-	for kind in ["fire", "petal", "frost", "wisp"]:
+	for kind in ["fire", "petal", "frost", "wisp", "bubble"]:
 		var swept := LaneBurst.new()
 		add_child(swept)
 		swept.play_clear(Vector3(1.0,0.0,0.0),Rect2(-3.0,-1.0,6.0,2.0),[],{"from":Vector3(-3.0,0.0,0.0),"to":Vector3(3.0,0.0,0.0),"kind":kind})

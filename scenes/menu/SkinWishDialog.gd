@@ -38,6 +38,8 @@ const ACTION_BUTTON := preload("res://ui/components/GloryActionButton.tscn")
 # 卡片 / 按钮换羊皮纸（ui/theme/ParchmentKit.gd）。旧背景里自带的树桩祭坛不再用。
 const Kit := preload("res://ui/theme/ParchmentKit.gd")
 const UiJuice := preload("res://ui/theme/UiJuice.gd")
+# 12-02：点左边卡片上的皮肤图案 -> 进到真的摆放界面预览这张皮肤（只有商店、刷新能点）。
+const SkinBoardPreview := preload("res://scenes/menu/SkinBoardPreview.gd")
 
 
 # 地上的祈愿法阵：两圈金线 + 一圈慢转的符点 + 内圈反向转的花瓣 / 星光，呼吸发亮。
@@ -446,9 +448,13 @@ func _build_cards() -> void:
 	lcol.add_child(eyebrow)
 	var name_label := _label(_txt("name"), 34)
 	lcol.add_child(name_label)
-	var art_frame := Control.new()
-	art_frame.custom_minimum_size = Vector2(336, 190)
-	art_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# 12-02 用户要的：皮肤图案点了进棋盘预览（SkinBoardPreview）。整张图就是按钮，右下角挂个提示。
+	var art_frame := _button("", Vector2(336, 190))
+	art_frame.name = "PreviewArt"
+	art_frame.flat = true
+	art_frame.clip_contents = true
+	art_frame.accessibility_name = _t("预览%s效果", "Preview %s") % _txt("name")
+	art_frame.pressed.connect(_show_preview)
 	lcol.add_child(art_frame)
 	var art := TextureRect.new()
 	var preview_path := PrepSkin.preview_path(skin_id)
@@ -460,8 +466,20 @@ func _build_cards() -> void:
 	art_frame.add_child(art)
 	var badge := Kit.gold_badge(_t("已永久拥有", "Owned forever"), 15)
 	badge.position = Vector2(12, 10)
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	art_frame.add_child(badge)
 	_owned_badge = badge
+	var hint := Kit.gold_badge(_t("▶ 进入棋盘预览", "▶ Preview on the board"), 15)
+	hint.name = "PreviewHint"
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	hint.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	hint.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hint.offset_left = -10
+	hint.offset_right = -10
+	hint.offset_top = -10
+	hint.offset_bottom = -10
+	art_frame.add_child(hint)
 	var desc := _label(_txt("desc"), 16)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.add_theme_color_override("font_color", _th.muted)
@@ -966,6 +984,26 @@ func _show_unlocked() -> void:
 		_dismiss_overlay()
 		_equip())
 	buttons.add_child(equip)
+
+
+# 棋盘预览：记在 _overlay 上（ESC 先关它）。抽的过程中不开，免得盖住结果演出。
+# 🔴 不加在弹窗里面：摆放界面的 3D 棋盘画在普通 2D 下面，会被商城页和这个弹窗整片盖住（见 SkinBoardPreview 文件头）。
+#    挂到「这一页」（弹窗所在的商城页；没有就是弹窗自己）的旁边，预览期间把这一页藏起来。
+func _show_preview() -> void:
+	if _overlay != null or _busy or _charging:
+		return
+	var page: CanvasItem = get_parent() as CanvasItem
+	if page == null:
+		page = self
+	var host := page.get_parent()
+	if host == null:
+		return
+	var preview := SkinBoardPreview.new()
+	preview.skin_id = skin_id
+	preview.hidden_page = page
+	preview.close_requested.connect(_dismiss_overlay)
+	host.add_child(preview)
+	_overlay = preview
 
 
 func _dismiss_overlay() -> void:

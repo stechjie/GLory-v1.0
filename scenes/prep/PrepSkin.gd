@@ -40,8 +40,11 @@ const FIREFLY_DEFAULT := Color(1.0, 0.85, 0.45)  # 金色萤火虫
 #   ambient: "firefly" 满场光点往上飘（默认） / "petal" 樱花瓣往下飘，这时 firefly_color 不用
 #   refresh_fx: "fire" 商店刷新时卷轴烧掉（默认） / "petal" 卷轴化成花瓣吹散
 #            "wisp" 不要满场光点，草地上几团慢慢游走的荧光（scenes/prep/PrepNightFx.gd 画的）
+#   refresh_fx 另有 "frost" 冻住崩碎、"wisp" 化成荧光、"bubble" 化成泡泡往上浮散（12-03，珊瑚）。
+#   加一种 refresh_fx 要四处一起加：PrepShopRefreshBurn（刷新）、PrepRefreshEmblem + tools/gen_refresh_emblems.py
+#   （刷新键图案）、VFXLaneClearBurst3D（战斗清路扫光）。漏了战斗那处，清路扫光会退回火。
 const AMBIENT_KINDS := ["firefly", "petal", "wisp"]
-const REFRESH_FX_KINDS := ["fire", "petal", "frost", "wisp"]
+const REFRESH_FX_KINDS := ["fire", "petal", "frost", "wisp", "bubble"]
 #   river_glow_style: "slide"（默认） / "pulse"，见 river_glow_style()
 const RIVER_GLOW_STYLES := ["slide", "pulse"]
 

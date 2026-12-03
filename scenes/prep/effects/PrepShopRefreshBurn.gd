@@ -12,6 +12,9 @@ const COMMIT_TIME := 0.25
 #                     没烧到的上下沿冒点点荧光。
 #   frost （冰雪）冻碎：纸面先冻成冰蓝、边是白霜，边上崩出冰碴往外掉，闪几下冰光；
 #                     没冻到的上下沿冒细碎冰晶。
+#   bubble（珊瑚，12-03）化成泡泡：纸面先染一层海蓝、边是白泡沫，边上一路冒出大小不一的泡泡
+#                     晃着往上浮，浮到头鼓一下就破（放大 + 淡掉）；边上同时有一圈圈小水环破开；
+#                     还没化掉的上下沿冒细小气泡。
 # 三种的时间轴一样，只换 shader 的三圈颜色、粒子和按钮按下的染色。
 # 刷新是常用操作，粒子量按「小」档给，别喧宾夺主。
 const PrepSkin := preload("res://scenes/prep/PrepSkin.gd")
@@ -42,12 +45,19 @@ const EDGE_COLORS := {
 		"ember_color": Color(1.0, 0.76, 0.30, 1.0),
 		"hot_color": Color(1.0, 0.97, 0.82, 1.0),
 	},
+	"bubble": {
+		# 珊瑚：纸面先泡成浅海蓝，往里一圈深海蓝，贴边一线白泡沫
+		"char_color": Color(0.50, 0.84, 0.96, 1.0),
+		"ember_color": Color(0.10, 0.48, 0.84, 1.0),
+		"hot_color": Color(0.94, 1.0, 1.0, 1.0),
+	},
 }
 const BUTTON_TINTS := {
 	"fire": Color(1.0, 0.42, 0.12),
 	"petal": Color(1.0, 0.62, 0.80),
 	"frost": Color(0.55, 0.84, 1.0),
 	"wisp": Color(1.0, 0.82, 0.40),
+	"bubble": Color(0.55, 0.92, 1.0),
 }
 const FRONT_STOP := 0.27   # 消失边走完（0.04 起步 + 0.21）就停喷
 const EDGE_STOP := 0.40
@@ -105,6 +115,12 @@ func setup(shop_background: TextureRect, refresh_button: BaseButton, burn_shader
 			{"node": _make_wisp_swarm(host), "place": "front", "stop": FRONT_STOP},
 			{"node": _make_wisp_edges(host), "place": "edges_ahead", "stop": FRONT_STOP},
 		],
+		"bubble": [
+			{"node": _make_bubble_glow(host), "place": "front", "stop": FRONT_STOP, "fade_on_commit": true},
+			{"node": _make_bubble_pops(host), "place": "front", "stop": FRONT_STOP},
+			{"node": _make_bubble_swarm(host), "place": "front", "stop": FRONT_STOP},
+			{"node": _make_bubble_edges(host), "place": "edges_ahead", "stop": FRONT_STOP},
+		],
 	}
 	set_process(false)
 
@@ -113,7 +129,10 @@ func is_playing() -> bool:
 	return _busy
 
 
-func play(commit_refresh: Callable) -> void:
+# mode：只有棋盘皮肤预览传（PrepUI._on_refresh_shop_control_pressed 的 skin_preview_id 分支，
+# 入口 scenes/menu/SkinBoardPreview.gd），演示一张还没拥有的皮肤的刷新特效。
+# 对局里不传 = 照旧按自己的皮肤（PrepSkin.refresh_fx()）。
+func play(commit_refresh: Callable, mode := "") -> void:
 	if _busy or not commit_refresh.is_valid():
 		return
 	_busy = true
@@ -123,7 +142,7 @@ func play(commit_refresh: Callable) -> void:
 	set_process(true)
 	# 每次点刷新现问皮肤：皮肤晚到也不用另外通知这里。
 	_committed = false
-	_mode = PrepSkin.refresh_fx()
+	_mode = mode if not mode.is_empty() else PrepSkin.refresh_fx()
 	if not _emitters.has(_mode):
 		_mode = "fire"
 	var colors: Dictionary = EDGE_COLORS[_mode]
@@ -590,6 +609,94 @@ func _make_wisp_edges(host: Control) -> CPUParticles2D:
 	p.scale_amount_max = 3.2
 	p.scale_amount_curve = _curve([Vector2(0.0, 0.2), Vector2(0.35, 1.0), Vector2(1.0, 0.0)])
 	p.color_ramp = _wisp_ramp()
+	return p
+
+
+# ── 泡泡（珊瑚）────────────────────────────────────────────────────
+# 泡泡贴图左上有一道高光（光从左上来），所以泡泡**不转**（不给 angle / angular_velocity）。
+# 卷轴纸是浅米色：都用普通混合，加亮会冲成一片白、看不出泡泡。
+
+# 浅海蓝柔光跟着边走（同火的暖光、荧光的黄光），只是把纸「泡湿」一下
+func _make_bubble_glow(host: Control) -> CPUParticles2D:
+	var p := _base_emitter(host, "ScrollBubbleGlow", FxTextures.glow())
+	p.amount = 12
+	p.lifetime = 0.22
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p.direction = Vector2(0.0, -1.0)
+	p.spread = 30.0
+	p.initial_velocity_min = 0.0
+	p.initial_velocity_max = 25.0
+	p.gravity = Vector2.ZERO
+	p.scale_amount_min = 2.4
+	p.scale_amount_max = 3.4
+	p.scale_amount_curve = _curve([Vector2(0.0, 0.6), Vector2(0.3, 1.0), Vector2(1.0, 0.8)])
+	p.color_ramp = _ramp([0.0, 0.25, 1.0], [
+		Color(0.55, 0.88, 1.0, 0.0), Color(0.55, 0.88, 1.0, 0.30), Color(0.85, 0.97, 1.0, 0.0)])
+	return p
+
+
+# 主角：边上一路冒出大小不一的泡泡，往上浮（越浮越快，像水里的浮力），被水流带得一边浮一边晃，
+# 浮到头先鼓一下再一下子没了 —— 就是「破」。
+func _make_bubble_swarm(host: Control) -> CPUParticles2D:
+	var p := _base_emitter(host, "ScrollBubbleSwarm", FxTextures.bubble())
+	# 边真正扫过去只有 0.12～0.18 秒：按「每秒冒多少」给（190 / 0.7 ≈ 270 颗/秒，一趟冒 40 来颗）。
+	# 寿命别再长：新卷轴 0.4 秒就淡入完，泡泡盖在新牌上太久会挡着看牌。
+	p.amount = 190
+	p.lifetime = 0.7
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p.direction = Vector2(0.25, -1.0)
+	p.spread = 50.0
+	p.initial_velocity_min = 70.0
+	p.initial_velocity_max = 200.0
+	p.damping_min = 60.0
+	p.damping_max = 120.0
+	p.gravity = Vector2(0.0, -170.0)
+	p.tangential_accel_min = -120.0
+	p.tangential_accel_max = 120.0
+	# 贴图 64px：0.3～0.95 倍 = 屏幕上 20～60px 的泡泡，大小差得多才像一团冒出来的
+	p.scale_amount_min = 0.30
+	p.scale_amount_max = 0.95
+	p.scale_amount_curve = _curve([Vector2(0.0, 0.25), Vector2(0.15, 1.0), Vector2(0.84, 1.0), Vector2(1.0, 1.35)])
+	p.color_ramp = _ramp([0.0, 0.08, 0.84, 1.0], [
+		Color(1, 1, 1, 0.0), Color(1, 1, 1, 1.0), Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.0)])
+	p.color_initial_ramp = _ramp([0.0, 1.0], [Color(1.0, 1.0, 1.0), Color(0.86, 0.96, 1.0)])
+	return p
+
+
+# 边上一圈圈小水环：从小放大、淡掉，像贴着边的泡沫一颗颗破开
+func _make_bubble_pops(host: Control) -> CPUParticles2D:
+	var p := _base_emitter(host, "ScrollBubblePops", FxTextures.pop_ring())
+	p.amount = 60
+	p.lifetime = 0.32
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p.direction = Vector2(0.0, -1.0)
+	p.spread = 60.0
+	p.initial_velocity_min = 20.0
+	p.initial_velocity_max = 70.0
+	p.gravity = Vector2(0.0, -60.0)
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.1
+	p.scale_amount_curve = _curve([Vector2(0.0, 0.15), Vector2(1.0, 1.0)])
+	p.color_ramp = _ramp([0.0, 0.15, 1.0], [Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.0)])
+	return p
+
+
+# 还没化掉的上下沿：细小气泡冒出来往上浮
+func _make_bubble_edges(host: Control) -> CPUParticles2D:
+	var p := _base_emitter(host, "ScrollBubbleEdges", FxTextures.bubble())
+	p.amount = 50
+	p.lifetime = 0.5
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_POINTS
+	p.direction = Vector2(0.0, -1.0)
+	p.spread = 30.0
+	p.initial_velocity_min = 15.0
+	p.initial_velocity_max = 50.0
+	p.gravity = Vector2(0.0, -80.0)
+	p.scale_amount_min = 0.20
+	p.scale_amount_max = 0.40
+	p.scale_amount_curve = _curve([Vector2(0.0, 0.3), Vector2(0.3, 1.0), Vector2(0.85, 1.0), Vector2(1.0, 1.3)])
+	p.color_ramp = _ramp([0.0, 0.12, 0.85, 1.0], [
+		Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.0)])
 	return p
 
 

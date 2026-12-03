@@ -53,6 +53,7 @@ const SignInBridge := preload("res://scripts/account/SignInBridge.gd")
 # 两者都不做 autoload，由 Main._ready() 各 install() 一次。
 const MusicService := preload("res://ui/services/MusicService.gd")
 const SfxService := preload("res://ui/services/SfxService.gd")
+const PassSkin := preload("res://ui/theme/PassSkin.gd")
 const GloryToastScript := preload("res://ui/components/GloryToast.gd")
 const REF_SIZE := Vector2(1672.0, 941.0)
 
@@ -138,8 +139,18 @@ const TEX_MAIL := preload("res://assets/ui/main_menu_v2/mail.png")
 # 千分位与商城、邮件共用这一份（两处显示同一个数，格式不一样很显眼）。
 const Currency := preload("res://scripts/account/Currency.gd")
 const TEX_BAG := preload("res://assets/ui/main_menu_v2/bag.png")
-# 赛季通行证入口先借用升级奖励的宝箱图（还没有专门的图标）。
+# 赛季通行证入口：这季的通行证页换了皮、入口图也在，就用那套图（PassSkin.entry_art，第 1 季是
+# 贝壳框 + 书）；否则借用升级奖励的宝箱图。
 const TEX_SEASON_PASS := preload("res://assets/ui/parchment_kit/chest_closed.png")
+# 入口两套摆法（参考画布坐标，Rect2 = 位置 + 大小）。
+# 宝箱：字写在宝箱下面。海底：贝壳框的纸面只有中间一小块，放了书就没地方写字，字也写在框下面；
+# 框和背包一样上下跨满这一排（y 4..122），右边离背包 6。
+const PASS_ENTRY_CHEST := {
+	"frame": Rect2(1238, 14, 90, 74), "icon": Rect2(1238, 14, 0, 0), "text": Rect2(1232, 76, 102, 24),
+	"dot": Vector2(1308, 10), "hit": Rect2(1232, 16, 102, 98)}
+const PASS_ENTRY_ART := {
+	"frame": Rect2(1230, 4, 106, 98), "icon": Rect2(1261, 33, 44, 50), "text": Rect2(1226, 98, 114, 24),
+	"dot": Vector2(1312, 4), "hit": Rect2(1226, 4, 114, 118)}
 const SeasonTaskNews := preload("res://scripts/account/SeasonTaskNews.gd")
 const TEX_SETTINGS := preload("res://assets/ui/main_menu_v2/settings.png")
 const TEX_FRIENDS := preload("res://assets/ui/main_menu_v2/friends.png")
@@ -210,6 +221,11 @@ var _mail_dot: Label
 # 赛季通行证入口（图、字、热区）与红点。这季没有通行证时整组隐藏（_refresh_season_pass）。
 var _season_pass_nodes: Array[CanvasItem] = []
 var _season_pass_dot: Label
+# 入口的几层，换皮（_apply_season_pass_skin）时改图和摆法用。图案层只有海底那套用，宝箱时没有图。
+var _season_pass_frame: TextureRect
+var _season_pass_icon: TextureRect
+var _season_pass_text: Label
+var _season_pass_hit: Button
 # 9.27：商店 / 公告图标内的实时预览。
 var _shop_preview: Control
 var _shop_preview_timer: Timer
@@ -456,13 +472,21 @@ func _build() -> void:
 	var bag_hit := _add_hit(Vector2(1342, 16), Vector2(102, 98), _emit_bag, "right")
 	_anim_group([bag_tex, bag_text], bag_hit, 1, 0.04)
 	# 赛季通行证：背包左边（docs/赛季通行证设计.md）。先藏着，拉到「这季有通行证」才显示。
-	var pass_tex := _add_texture(TEX_SEASON_PASS, Vector2(1238, 14), Vector2(90, 74), "right")
-	var pass_text := _add_label(_menu_text("通行证", "Pass"), Vector2(1232, 76), Vector2(102, 24), 18, "right")
+	# 先按宝箱摆，拉到这是第几季再换（_refresh_season_pass）；上次记下过季数就直接按那季摆，不闪。
+	var chest: Dictionary = PASS_ENTRY_CHEST
+	var pass_tex := _add_texture(TEX_SEASON_PASS, chest.frame.position, chest.frame.size, "right")
+	var pass_icon := _add_texture(null, chest.icon.position, chest.icon.size, "right")
+	var pass_text := _add_label(_menu_text("通行证", "Pass"), chest.text.position, chest.text.size, 18, "right")
 	_ink(pass_text)
-	_season_pass_dot = _add_dot(Vector2(1308, 10), "right")
-	var pass_hit := _add_hit(Vector2(1232, 16), Vector2(102, 98), _emit_season_pass, "right")
-	_anim_group([pass_tex, pass_text, _season_pass_dot], pass_hit, 1, 0.0)
-	_season_pass_nodes = [pass_tex, pass_text, pass_hit]
+	_season_pass_dot = _add_dot(chest.dot, "right")
+	var pass_hit := _add_hit(chest.hit.position, chest.hit.size, _emit_season_pass, "right")
+	_anim_group([pass_tex, pass_icon, pass_text, _season_pass_dot], pass_hit, 1, 0.0)
+	_season_pass_nodes = [pass_tex, pass_icon, pass_text, pass_hit]
+	_season_pass_frame = pass_tex
+	_season_pass_icon = pass_icon
+	_season_pass_text = pass_text
+	_season_pass_hit = pass_hit
+	_apply_season_pass_skin(PassSkin.for_season(PassSkin.last_season))
 	_set_season_pass_visible(false)
 	var mail_tex := _add_texture(TEX_MAIL, Vector2(1452, 14), Vector2(102, 102), "right")
 	var mail_text := _add_label(_menu_text("邮件", "Mail"), Vector2(1462, 69), Vector2(73, 24), 18, "right")
@@ -1257,6 +1281,33 @@ func _emit_season_pass() -> void:
 	season_pass_requested.emit()
 
 
+# 入口换图、换摆法：皮肤有入口图（PassSkin.entry_art）就用框 + 图案，没有就用宝箱。
+func _apply_season_pass_skin(skin: String) -> void:
+	if _season_pass_frame == null or not is_instance_valid(_season_pass_frame):
+		return
+	var art := PassSkin.entry_art(skin)
+	var layout: Dictionary = PASS_ENTRY_CHEST if art.is_empty() else PASS_ENTRY_ART
+	_season_pass_frame.texture = art.get("frame", TEX_SEASON_PASS)
+	_season_pass_icon.texture = art.get("icon", null)
+	_move_placed(_season_pass_frame, layout.frame)
+	_move_placed(_season_pass_icon, layout.icon)
+	_move_placed(_season_pass_text, layout.text)
+	_move_placed(_season_pass_dot, Rect2(layout.dot, Vector2(32, 32)))
+	_move_placed(_season_pass_hit, layout.hit)
+
+
+# 改一个已经摆好的元素的位置和大小（参考画布坐标），马上按当前缩放重摆。
+func _move_placed(node: Control, rect: Rect2) -> void:
+	for item in _placed:
+		if item.node == node:
+			item.pos = rect.position
+			item.size = rect.size
+			# 还没排过版（_build 里调的）就等 _layout 统一摆。
+			if _layout_safe.size.x > 0.0:
+				_apply_item(item)
+			return
+
+
 func _set_season_pass_visible(shown: bool) -> void:
 	for node in _season_pass_nodes:
 		if node != null and is_instance_valid(node):
@@ -1277,6 +1328,10 @@ func _refresh_season_pass() -> void:
 	var body: Dictionary = result.get("body", {})
 	var active := bool(body.get("active", false))
 	_set_season_pass_visible(active)
+	if active:
+		# 记下这季是第几季：进通行证页先按它换皮（海底 / 羊皮纸），不用等页面自己再拉一次。
+		PassSkin.remember(int(body.get("season", 0)))
+		_apply_season_pass_skin(PassSkin.for_season(int(body.get("season", 0))))
 	if active and _season_pass_dot != null and is_instance_valid(_season_pass_dot):
 		var overflow: Dictionary = body.get("overflow", {})
 		_season_pass_dot.visible = int(body.get("claimable", 0)) > 0 or int(overflow.get("available", 0)) > 0

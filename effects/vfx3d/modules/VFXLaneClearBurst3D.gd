@@ -8,7 +8,7 @@ extends VFXBlockRoot
 ##   * 击杀点一根短光柱；
 ##   * 我方本路存活棋子脚下各亮一圈金环（小跳在 BattleVfx 里做，这里只出光）。
 ## 11.14 加（用户：原有的保留，再加上）：
-##   * 皮肤扫光 —— 按棋盘皮肤的 refresh_fx（火 / 樱花 / 冰雪 / 夜荧光），一道消失边从我方这头
+##   * 皮肤扫光 —— 按棋盘皮肤的 refresh_fx（火 / 樱花 / 冰雪 / 夜荧光 / 珊瑚泡泡），一道消失边从我方这头
 ##     扫到敌方那头，把整条路刷一遍，跟商店刷新时卷轴烧掉同一套颜色和粒子（PrepShopRefreshBurn）；
 ##   * 第 21 回合路是横的：光幕和扫光都沿本路的长边走（方向由 sweep 的起止点决定）。
 ## 整个块 0.9 秒内自行释放（coin_damage_check 的 wave_released 等 1.05 秒）。
@@ -45,6 +45,10 @@ static func warm_skin_textures(kind: String) -> void:
 			FX_TEXTURES.shard()
 		"wisp":
 			FX_TEXTURES.spark()
+			FX_TEXTURES.glow()
+		"bubble":
+			FX_TEXTURES.bubble()
+			FX_TEXTURES.pop_ring()
 			FX_TEXTURES.glow()
 		_:
 			FX_TEXTURES.flame_atlas()
@@ -305,6 +309,48 @@ func _make_skin_emitters(kind: String, dir: Vector3) -> Array[CPUParticles3D]:
 				Color(1.0, 0.98, 0.85, 0.0), Color(1.0, 0.92, 0.55, 1.0),
 				Color(1.0, 0.76, 0.28, 0.85), Color(1.0, 0.55, 0.12, 0.0)])
 			out.append(swarm)
+		"bubble":
+			# 12-03 珊瑚：海蓝水光跟着边走，一路冒泡泡往上浮（浮力：越浮越快、左右晃），浮到头鼓一下就破；
+			# 贴地再破开一圈圈小水环。同商店刷新的泡泡：贴图左上有高光，所以泡泡不转；都用普通混合。
+			var glow := _skin_particles("SkinSweepBubbleGlow", FX_TEXTURES.glow(), false, 14, 0.22)
+			glow.direction = Vector3.UP
+			glow.spread = 30.0
+			glow.initial_velocity_max = 0.15
+			glow.gravity = Vector3.ZERO
+			glow.scale_amount_min = 3.0
+			glow.scale_amount_max = 4.2
+			glow.color_ramp = _ramp([0.0, 0.25, 1.0], [
+				Color(0.55, 0.88, 1.0, 0.0), Color(0.55, 0.88, 1.0, 0.32), Color(0.85, 0.97, 1.0, 0.0)])
+			out.append(glow)
+			var swarm := _skin_particles("SkinSweepBubbles", FX_TEXTURES.bubble(), false, 100, 0.45)
+			swarm.direction = (Vector3.UP + dir * 0.2).normalized()
+			swarm.spread = 35.0
+			swarm.initial_velocity_min = 0.4
+			swarm.initial_velocity_max = 1.2
+			swarm.damping_min = 0.5
+			swarm.damping_max = 1.0
+			swarm.gravity = Vector3(0.0, 1.6, 0.0)   # 往上的浮力
+			swarm.tangential_accel_min = -0.8
+			swarm.tangential_accel_max = 0.8
+			# 0.8～1.8 倍 = 0.13～0.29 世界单位（棋子 0.28–0.93 高）；再小在草地上只剩一个个小圈
+			swarm.scale_amount_min = 0.8
+			swarm.scale_amount_max = 1.8
+			swarm.scale_amount_curve = _curve([Vector2(0.0, 0.25), Vector2(0.15, 1.0), Vector2(0.84, 1.0), Vector2(1.0, 1.35)])
+			swarm.color_ramp = _ramp([0.0, 0.08, 0.84, 1.0], [
+				Color(1, 1, 1, 0.0), Color(1, 1, 1, 1.0), Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.0)])
+			swarm.color_initial_ramp = _ramp([0.0, 1.0], [Color(1.0, 1.0, 1.0), Color(0.86, 0.96, 1.0)])
+			out.append(swarm)
+			var pops := _skin_particles("SkinSweepBubblePops", FX_TEXTURES.pop_ring(), false, 40, 0.3)
+			pops.direction = Vector3.UP
+			pops.spread = 50.0
+			pops.initial_velocity_min = 0.1
+			pops.initial_velocity_max = 0.4
+			pops.gravity = Vector3(0.0, 0.4, 0.0)
+			pops.scale_amount_min = 0.8
+			pops.scale_amount_max = 1.6
+			pops.scale_amount_curve = _curve([Vector2(0.0, 0.15), Vector2(1.0, 1.0)])
+			pops.color_ramp = _ramp([0.0, 0.15, 1.0], [Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.0)])
+			out.append(pops)
 		_:
 			out.append_array(_make_flat_fire_emitters(dir))
 	return out

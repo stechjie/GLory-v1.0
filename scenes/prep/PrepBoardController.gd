@@ -1331,6 +1331,11 @@ func _roll_shop() -> void:
 	# EconomyLedger._buy 判 stale_offer —— 账本因此永远记不成账。
 	if _adopt_server_shop():
 		return
+	_roll_local_shop()
+
+
+# 本机摇一份商店（单机 / 房主那条路，也是皮肤预览用的）。
+func _roll_local_shop() -> void:
 	# 只从这一局定下的出战种族里摇。必须先过滤再交给 pick_offer（RacePick.shop_pool 的注释）。
 	var units: Array = RacePick.shop_pool(
 		DataRegistry.get_table("race_units").get("units", []), GameState.run_races)
@@ -1342,6 +1347,15 @@ func _roll_shop() -> void:
 		GameState.shop_offers[i] = ShopRoll.pick_offer(
 			units, GameState.round_index, rng.randf(), rng.randf(), GameState.FINAL_ROUND)
 		GameState.shop_sold[i] = false
+
+
+# 皮肤预览（skin_preview_id，见 PrepScreen._ready_spectator）里点刷新：刷新特效演完那一刻换一批演示商品。
+# 🔴 只在本机摇：不扣钱、不看 / 不发服务端、不写存档 —— 这时 GameState 装的是预览宿主摆的演示数据。
+func _preview_reroll_shop() -> void:
+	_roll_local_shop()
+	SfxService.play(SfxService.CUE_SHOP_REFRESH)
+	_shop.selected = -1
+	_refresh_all()
 
 # 采用服务端下发的这一轮商店。成功返回 true。
 # 只对「联机且不是房主」生效：单机与本机房主没有服务端账本，仍走本机摇。

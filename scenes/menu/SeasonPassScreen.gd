@@ -19,6 +19,10 @@ extends Control
 #   「开通 VIP」/「升级豪华」打开钻石宝库的通行证模式（DiamondStoreDialog pass_mode），真钱付款那一整套照用。
 #   服务器说不卖（vip_for_sale = false）时灰着，原因按 vip_sale 说：soon「即将开放」/ closed「最后两天停售」。
 #   「买等级」：用钻石买，弹一个小窗选几级。能买几级、每级多少钻都是服务器给的（level_buy）。
+#
+# 皮肤（2026-12-03）：每季可以有自己的一套图（ui/theme/PassSkin.gd），第 1 季是海底。
+# 框、按钮、页签、标题、进度条、背景都经 _box / _title / _style_button 这几个口子拿；
+# 这季没配皮肤、或者图不在（素材包没下全）就是原来的羊皮纸。季不一样了整页重搭（_set_skin）。
 
 signal back_requested
 
@@ -37,6 +41,7 @@ const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
 const AvatarCatalog := preload("res://scripts/account/AvatarCatalog.gd")
 const PetPreview := preload("res://scripts/pets/PetPreview.gd")
 const PrepSkin := preload("res://scenes/prep/PrepSkin.gd")
+const PassSkin := preload("res://ui/theme/PassSkin.gd")
 const STORE_SCENE_PATH := "res://scenes/menu/DiamondStoreDialog.tscn"
 
 const COLUMN_WIDTH := 152.0
@@ -68,6 +73,12 @@ const TAB_REWARDS := "rewards"
 const TAB_TASKS := "tasks"
 const TASK_BAR_WIDTH := 340.0
 const TASK_SIDE_WIDTH := 150.0
+# 海洋皮肤下的按钮 / 进度条尺寸（框画到按钮外面的贝壳、珍珠不算在内）。
+# 一键领取用长款金键（两头珊瑚贝壳、正中贝壳都不拉伸，至少要 ~240 宽）。
+const OCEAN_CLAIM_ALL := Vector2(260, 48)
+const OCEAN_CLAIM := Vector2(120, 40)
+const OCEAN_XP_BAR := 40.0
+const OCEAN_TASK_BAR := 20.0
 # 买等级小窗按住 +/- 连跳：按住 HOLD_DELAY 秒后开始，间隔从 HOLD_INTERVAL_START 一路缩到
 # HOLD_INTERVAL_MIN；按满 HOLD_FAST_AFTER 秒后每跳 5 级、HOLD_FASTER_AFTER 秒后每跳 10 级。
 const HOLD_DELAY := 0.4
@@ -79,6 +90,8 @@ const HOLD_FASTER_AFTER := 3.5
 var _state: Dictionary = {}
 var _tasks: Dictionary = {}
 var _tab := TAB_REWARDS
+# 当前皮肤（PassSkin.OCEAN / 空串 = 羊皮纸）。
+var _skin := PassSkin.PARCHMENT
 var _busy := false
 var _tasks_loading := false
 var _tab_buttons: Dictionary = {}
@@ -125,6 +138,11 @@ var _empty_label: Label
 func _ready() -> void:
 	theme = Kit.theme()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# 先按上次看到的赛季换皮（主菜单拉通行证状态时记下的），数据回来前不会先闪一下羊皮纸。
+	var season := PassSkin.last_season
+	if has_meta("ui_capture_fixture"):
+		season = int((get_meta("ui_capture_fixture") as Dictionary).get("season", 0))
+	_skin = PassSkin.for_season(season)
 	_build()
 	resized.connect(_refit_track)
 	# 只在按住买等级的 +/- 时开（_start_buy_hold）。
@@ -147,7 +165,30 @@ func state() -> Dictionary:
 
 func apply_state(body: Dictionary) -> void:
 	_state = body
+	if bool(body.get("active", false)):
+		var season := int(body.get("season", 0))
+		PassSkin.remember(season)
+		_set_skin(PassSkin.for_season(season))
 	_render()
+
+
+func skin() -> String:
+	return _skin
+
+
+# 换皮：框和按钮都是 _build 时定的，整页重搭一遍。买等级小窗、钻石宝库开着时不换（等下次拉状态）。
+func _set_skin(next: String) -> void:
+	if next == _skin or _buy_panel != null or pass_store() != null:
+		return
+	_skin = next
+	if _root == null:
+		return
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+	_tab_buttons.clear()
+	_row_label_panels.clear()
+	_build()
 
 
 func tasks_state() -> Dictionary:
@@ -177,7 +218,10 @@ func select_tab(tab_id: String) -> void:
 # --- 骨架 ---------------------------------------------------------------------
 
 func _build() -> void:
-	Kit.backdrop(self, "news_square")
+	if _ocean():
+		PassSkin.backdrop(self)
+	else:
+		Kit.backdrop(self, "news_square")
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -197,7 +241,7 @@ func _build() -> void:
 	_info_panel = PanelContainer.new()
 	_info_panel.name = "Info"
 	# 上下多留一点：卡片上下沿有花边，内容贴太近会压上去。
-	_info_panel.add_theme_stylebox_override("panel", Kit.box("card", Vector4(44, 30, 44, 28)))
+	_info_panel.add_theme_stylebox_override("panel", _box("info", "card", Vector4(44, 30, 44, 28)))
 	root.add_child(_info_panel)
 	_info_panel.add_child(_info_row())
 
@@ -213,7 +257,7 @@ func _build() -> void:
 	_track_panel = PanelContainer.new()
 	_track_panel.name = "TrackPanel"
 	_track_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_track_panel.add_theme_stylebox_override("panel", Kit.box("panel", TRACK_PAD))
+	_track_panel.add_theme_stylebox_override("panel", _box("track", "panel", TRACK_PAD))
 	root.add_child(_track_panel)
 	var track_row := HBoxContainer.new()
 	track_row.add_theme_constant_override("separation", TRACK_SEPARATION)
@@ -237,7 +281,7 @@ func _build() -> void:
 	_task_panel.name = "TaskPanel"
 	_task_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	# 上下左右留够：面板四角有花边，标题贴太近会压在花边上（2026-12-01 截图看过）。
-	_task_panel.add_theme_stylebox_override("panel", Kit.box("panel", Vector4(64, 54, 60, 44)))
+	_task_panel.add_theme_stylebox_override("panel", _box("tasks", "panel", Vector4(64, 54, 60, 44)))
 	_task_panel.visible = false
 	root.add_child(_task_panel)
 	var task_scroll := TouchScrollContainer.new()
@@ -261,6 +305,9 @@ func _build() -> void:
 	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_empty_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_empty_label.visible = false
+	if _ocean():
+		# 海底背景是亮蓝色，灰棕字看不清：改成压在背景上的浅色描边字。
+		Kit.on_backdrop(_empty_label)
 	root.add_child(_empty_label)
 
 	_overflow_row = HBoxContainer.new()
@@ -272,6 +319,7 @@ func _build() -> void:
 	Kit.on_backdrop(_overflow_label)
 	_overflow_row.add_child(_overflow_label)
 	_overflow_button = _button("OverflowClaim", _t("领取满级宝箱", "Claim chests"), Theming.VARIATION_PRIMARY)
+	_style_button(_overflow_button, "primary", Vector2(200, Tokens.TOUCH_MIN))
 	_overflow_button.pressed.connect(func() -> void: _claim({"overflow": true}))
 	_overflow_row.add_child(_overflow_button)
 	_overflow_row.visible = false
@@ -296,7 +344,7 @@ func _header() -> Control:
 	left.add_child(_tab_row)
 	_title_slot = CenterContainer.new()
 	_title_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title_slot.add_child(Kit.title_banner(_t("赛季通行证", "Season Pass"), 72.0, 28))
+	_title_slot.add_child(_title(_t("赛季通行证", "Season Pass"), 72.0, 28))
 	row.add_child(_title_slot)
 	var right := HBoxContainer.new()
 	right.name = "HeaderRight"
@@ -304,6 +352,7 @@ func _header() -> Control:
 	row.add_child(right)
 	_claim_all_button = _button("ClaimAll", _t("一键领取", "Claim all"), Theming.VARIATION_PRIMARY)
 	_claim_all_button.custom_minimum_size = Vector2(HEADER_BUTTON_WIDTH, Tokens.TOUCH_MIN)
+	_style_button(_claim_all_button, "primary_long", OCEAN_CLAIM_ALL)
 	_claim_all_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_claim_all_button.pressed.connect(func() -> void: _claim({}))
 	right.add_child(_claim_all_button)
@@ -328,6 +377,8 @@ func _info_row() -> Control:
 	_progress.name = "XpBar"
 	_progress.custom_minimum_size = Vector2(0, 32)
 	_progress.show_percentage = false
+	if _ocean():
+		PassSkin.style_progress(_progress, OCEAN_XP_BAR)
 	_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_progress.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_progress)
@@ -361,11 +412,12 @@ func _info_row() -> Control:
 	row.add_child(buttons)
 	_vip_button = _button("BuyVip", _t("开通 VIP", "Get VIP"), Theming.VARIATION_PRIMARY)
 	_vip_button.custom_minimum_size = Vector2(HEADER_BUTTON_WIDTH, Tokens.TOUCH_MIN)
+	_style_button(_vip_button, "primary_fancy", Vector2(HEADER_BUTTON_WIDTH, Tokens.TOUCH_MIN))
 	_vip_button.pressed.connect(open_pass_store)
 	buttons.add_child(_vip_button)
 	_buy_levels_button = _button("BuyLevels", _t("买等级", "Buy levels"), "")
-	Kit.style_plate(_buy_levels_button, false)
 	_buy_levels_button.custom_minimum_size = Vector2(150, Tokens.TOUCH_MIN)
+	_style_button(_buy_levels_button, "plain", Vector2(150, Tokens.TOUCH_MIN))
 	_buy_levels_button.pressed.connect(open_buy_levels)
 	buttons.add_child(_buy_levels_button)
 	return row
@@ -381,7 +433,10 @@ func _tab_bar() -> HBoxContainer:
 		var button: Button = ACTION_BUTTON.instantiate()
 		button.name = "Tab_%s" % tab_id
 		button.text = str(spec[1])
-		Kit.style_tab(button, 50.0, 20)
+		if _ocean():
+			PassSkin.style_tab(button, 50.0, 20)
+		else:
+			Kit.style_tab(button, 50.0, 20)
 		button.pressed.connect(func() -> void: select_tab(tab_id))
 		row.add_child(button)
 		_tab_buttons[tab_id] = button
@@ -401,7 +456,7 @@ func _row_labels() -> Control:
 		var panel := PanelContainer.new()
 		panel.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, _cell_height)
 		_row_label_panels.append(panel)
-		panel.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(8, 8, 8, 8), spec[2]))
+		panel.add_theme_stylebox_override("panel", _box("label_" + str(spec[0]), "slot", Vector4(8, 8, 8, 8), spec[2]))
 		var text := _label("Row_" + str(spec[0]), Tokens.FONT_BODY, Kit.INK)
 		text.text = str(spec[1])
 		text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -483,7 +538,7 @@ func _render() -> void:
 		title = _t("第 %d 赛季" % season, "Season %d" % season)
 	for child in _title_slot.get_children():
 		child.queue_free()
-	_title_slot.add_child(Kit.title_banner(_t("%s 通行证" % title, "%s Pass" % title), 72.0, 28))
+	_title_slot.add_child(_title(_t("%s 通行证" % title, "%s Pass" % title), 72.0, 28))
 
 	var level := int(_state.get("level", 1))
 	var max_level := int(_state.get("max_level", 100))
@@ -568,7 +623,8 @@ func _render_track(level: int, tier: int) -> void:
 			var current := CenterContainer.new()
 			current.name = "Head"
 			current.custom_minimum_size = Vector2(0, HEAD_HEIGHT)
-			current.add_child(Kit.gold_badge("Lv %d" % lv, Tokens.FONT_BODY))
+			current.add_child(PassSkin.badge("Lv %d" % lv, Tokens.FONT_BODY) if _ocean()
+				else Kit.gold_badge("Lv %d" % lv, Tokens.FONT_BODY))
 			col.add_child(current)
 		else:
 			var head := _label("Head", Tokens.FONT_BODY, REACHED_COLOR if lv <= level else PENDING_COLOR)
@@ -590,7 +646,7 @@ func _cell(lv: int, track: String, rewards: Array, level: int, tier: int, is_cla
 	panel.name = "%s_%d" % [track.capitalize(), lv]
 	panel.custom_minimum_size = Vector2(COLUMN_WIDTH, _cell_height)
 	var tint := VIP_TINT if vip else Color.WHITE
-	panel.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(10, 10, 10, 10), tint))
+	panel.add_theme_stylebox_override("panel", _box("cell_" + track, "slot", Vector4(10, 10, 10, 10), tint))
 	var box := VBoxContainer.new()
 	box.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_theme_constant_override("separation", 4)
@@ -628,6 +684,7 @@ func _cell(lv: int, track: String, rewards: Array, level: int, tier: int, is_cla
 	elif unlocked:
 		var claim := _button("Claim", _t("领取", "Claim"), Theming.VARIATION_PRIMARY)
 		claim.custom_minimum_size = CLAIM_BUTTON
+		_style_button(claim, "primary", OCEAN_CLAIM)
 		claim.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		claim.disabled = _busy
 		claim.pressed.connect(func() -> void: _claim({"level": lv, "track": track}))
@@ -664,7 +721,10 @@ func _fit_cell_height() -> float:
 		if block == null or not block.visible or block == _track_panel:
 			continue
 		avail -= _block_height(block) + Tokens.GAP_M
-	var cell := floorf((avail - TRACK_PAD.y - TRACK_PAD.w - HEAD_HEIGHT - Tokens.GAP_S * 2) / 2.0)
+	# 奖励轨面板上下的内边距按当前皮肤的框算（海洋那块上沿贝壳占了自己的位置，比羊皮纸厚）。
+	var pad := _track_panel.get_theme_stylebox("panel").get_minimum_size().y if _track_panel != null \
+		else TRACK_PAD.y + TRACK_PAD.w
+	var cell := floorf((avail - pad - HEAD_HEIGHT - Tokens.GAP_S * 2) / 2.0)
 	return clampf(cell, MIN_CELL_HEIGHT, CELL_HEIGHT)
 
 
@@ -782,7 +842,7 @@ func _task_row(section: String, task: Dictionary, daily: bool) -> Control:
 	var panel := PanelContainer.new()
 	panel.name = "%s_%d" % [section, int(task.get("slot", 0))]
 	# 格子框四角也有花边：内边距小了字会压在角上。
-	panel.add_theme_stylebox_override("panel", Kit.box("slot", Vector4(30, 16, 26, 14)))
+	panel.add_theme_stylebox_override("panel", _box("task_row", "slot", Vector4(30, 16, 26, 14)))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", Tokens.GAP_M)
 	panel.add_child(row)
@@ -804,6 +864,8 @@ func _task_row(section: String, task: Dictionary, daily: bool) -> Control:
 	bar.show_percentage = false
 	bar.custom_minimum_size = Vector2(TASK_BAR_WIDTH, 16)
 	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	if _ocean():
+		PassSkin.style_progress(bar, OCEAN_TASK_BAR)
 	bar.max_value = target
 	bar.value = progress
 	bar_row.add_child(bar)
@@ -828,8 +890,8 @@ func _task_row(section: String, task: Dictionary, daily: bool) -> Control:
 		body.modulate = Color(1, 1, 1, 0.6)
 	elif daily and bool(task.get("can_reroll", false)):
 		var swap := _button("Reroll", _t("换一个", "Swap"), "")
-		Kit.style_plate(swap, false)
 		swap.custom_minimum_size = Vector2(TASK_SIDE_WIDTH - 20, 44)
+		_style_button(swap, "plain", Vector2(TASK_SIDE_WIDTH - 20, 44))
 		swap.disabled = _busy
 		var slot := int(task.get("slot", 0))
 		swap.pressed.connect(func() -> void: _reroll(slot))
@@ -916,13 +978,13 @@ func open_buy_levels() -> void:
 	_buy_center = center
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(620, 0)
-	panel.add_theme_stylebox_override("panel", Kit.box("panel", Vector4(64, 48, 64, 36)))
+	panel.add_theme_stylebox_override("panel", _box("popup", "panel", Vector4(64, 48, 64, 36)))
 	center.add_child(panel)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", Tokens.GAP_M)
 	panel.add_child(col)
 	var title := CenterContainer.new()
-	title.add_child(Kit.title_banner(_t("购买等级", "Buy levels"), 60.0, 24))
+	title.add_child(_title(_t("购买等级", "Buy levels"), 60.0, 24))
 	col.add_child(title)
 	_buy_target_label = _label("Target", Tokens.FONT_BODY, Kit.INK)
 	_buy_target_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -944,6 +1006,8 @@ func open_buy_levels() -> void:
 			_buy_count_edit.select_all_on_focus = true
 			_buy_count_edit.add_theme_font_size_override("font_size", Tokens.FONT_TITLE)
 			_buy_count_edit.add_theme_color_override("font_color", REACHED_COLOR)
+			if _ocean():
+				PassSkin.style_line_edit(_buy_count_edit, Vector2(120, Tokens.TOUCH_MIN))
 			_buy_count_edit.text_changed.connect(_on_buy_count_typed)
 			_buy_count_edit.text_submitted.connect(func(_text: String) -> void:
 				_commit_buy_count()
@@ -956,8 +1020,8 @@ func open_buy_levels() -> void:
 			continue
 		var step := int(spec[2])
 		var b := _button(str(spec[0]), str(spec[1]), "")
-		Kit.style_plate(b, false)
 		b.custom_minimum_size = Vector2(Tokens.TOUCH_MIN, Tokens.TOUCH_MIN)
+		_style_button(b, "round", Vector2(Tokens.TOUCH_MIN, Tokens.TOUCH_MIN))
 		# 按下就走一格（手感比松手才动快）；按住不放连跳、越来越快（_process）。
 		# 松手那次 pressed 不再加：按下时已经加过了。门禁 / 键盘只发 pressed、不发 button_down，照常走一格。
 		b.button_down.connect(func() -> void: _start_buy_hold(step))
@@ -985,10 +1049,11 @@ func open_buy_levels() -> void:
 	actions.add_theme_constant_override("separation", Tokens.GAP_M)
 	col.add_child(actions)
 	var confirm := _button("Confirm", _t("购买", "Buy"), Theming.VARIATION_PRIMARY)
+	_style_button(confirm, "primary", Vector2(170, Tokens.TOUCH_MIN))
 	confirm.pressed.connect(_buy_levels)
 	actions.add_child(confirm)
 	var cancel := _button("Cancel", _t("取消", "Cancel"), "")
-	Kit.style_plate(cancel, false)
+	_style_button(cancel, "plain", Vector2(170, Tokens.TOUCH_MIN))
 	cancel.pressed.connect(close_buy_levels)
 	actions.add_child(cancel)
 	_buy_panel = dim
@@ -1277,6 +1342,29 @@ func _set_notice(text: String, bad: bool) -> void:
 	_notice_label.add_theme_color_override("font_color", Color(0.85, 0.25, 0.20) if bad else Color(0.97, 0.92, 0.78))
 	# 提示占一行高度：矮屏上奖励轨要跟着让一让，不然 VIP 那排又掉出去。
 	_refit_track.call_deferred()
+
+
+func _ocean() -> bool:
+	return _skin == PassSkin.OCEAN
+
+
+# 一块框：海洋皮肤按 role 拿（PassSkin.ROLES），羊皮纸照原样用 ParchmentKit 的 piece / 留白 / 色调。
+func _box(role: String, piece: String, content: Vector4, tint := Color.WHITE) -> StyleBox:
+	return PassSkin.role_box(role) if _ocean() else Kit.box(piece, content, tint)
+
+
+func _title(text: String, height: float, font_size: int) -> Control:
+	return PassSkin.title_banner(text, height, font_size) if _ocean() else Kit.title_banner(text, height, font_size)
+
+
+# 按钮外观。kind：primary / primary_fancy / primary_long（金色主操作）、plain（次操作）、round（买等级的 −/+）。
+# 海洋皮肤按 ocean_size 画；羊皮纸下主操作靠主题变体（_button 设好了），其余换成羊皮纸小底板，
+# 尺寸用调用处原来设的。
+func _style_button(b: Button, kind: String, ocean_size: Vector2) -> void:
+	if _ocean():
+		PassSkin.style_button(b, kind, ocean_size)
+	elif kind == "plain" or kind == "round":
+		Kit.style_plate(b, false)
 
 
 func _button(node_name: String, text: String, variation: String) -> Button:

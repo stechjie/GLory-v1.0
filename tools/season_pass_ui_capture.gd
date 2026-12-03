@@ -8,14 +8,17 @@ extends Node
 # ⚠️ **必须不带 --headless 运行**：headless 是 dummy 渲染后端，抓出来是空图。
 #   Godot_v4.7-stable_win64_console.exe --path . res://tools/season_pass_ui_capture.tscn
 # 输出：reports/season_pass_ui/*.png
+# 只拍名字里带某段字的几张：命令行最后加 `-- --only=phone`（逗号隔开多个）。
 #
 # 不联网：奖励用 data/season_pass.json 第 1 季的真配置拼成接口回的形状。
+# 第 1 季是海底皮肤（ui/theme/PassSkin.gd）；parchment_* 几张把季改成 2，看没配皮肤时的羊皮纸。
 
 const SCREEN_SCENE := preload("res://scenes/menu/SeasonPassScreen.tscn")
 const MENU_SCENE_PATH := "res://scenes/menu/MainMenu.tscn"
 const TrialCardKit := preload("res://ui/components/TrialCardKit.gd")
 const SeasonTaskNews := preload("res://scripts/account/SeasonTaskNews.gd")
 const GloryToast := preload("res://ui/components/GloryToast.gd")
+const PassSkin := preload("res://ui/theme/PassSkin.gd")
 
 const OUT_DIR := "res://reports/season_pass_ui"
 const SETTLE_FRAMES := 20
@@ -26,6 +29,7 @@ const SHORT := Vector2i(1280, 720)
 const PHONE := Vector2i(1600, 720)
 
 var _shots := 0
+var _only: PackedStringArray = []
 
 
 func _ready() -> void:
@@ -34,6 +38,9 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT_DIR))
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--only="):
+			_only = arg.trim_prefix("--only=").split(",", false)
 	DisplayServer.window_set_size(REFERENCE)
 	await _capture_menu()
 	await _capture("free_lv12", _fixture(12, 0, 8, 0, 120))
@@ -50,6 +57,7 @@ func _ready() -> void:
 	await _capture("coral_lv30", _fixture(31, 0, 29, 0, 60))
 	await _capture("coral_lv50", _fixture(52, 0, 50, 0, 60))
 	await _capture("coral_lv80", _fixture(81, 0, 79, 0, 60))
+	await _capture("parchment_vip_lv37", _season(_fixture(37, 1, 30, 20, 40), 2))
 	DisplayServer.window_set_size(SHORT)
 	await _capture("free_lv12_short", _fixture(12, 0, 8, 0, 120))
 	await _capture("tasks_short", _fixture(12, 0, 8, 0, 120), _tasks(1))
@@ -57,6 +65,10 @@ func _ready() -> void:
 	await _capture("free_lv12_phone", _fixture(12, 0, 8, 0, 120))
 	await _capture("deluxe_max_with_chests_phone", _fixture(100, 2, 100, 100, 210, 3))
 	await _capture_overlay("buy_levels_phone", _for_sale(_fixture(12, 0, 8, 0, 120)), "open_buy_levels")
+	await _capture("tasks_phone", _fixture(12, 0, 8, 0, 120), _tasks(1))
+	await _capture("vip_lv37_phone", _fixture(37, 1, 30, 20, 40))
+	await _capture_menu(false, "_phone")
+	await _capture("parchment_free_lv12_phone", _season(_fixture(12, 0, 8, 0, 120), 2))
 	var locale := LocaleManager.get_locale()
 	LocaleManager.set_locale("en")
 	await _capture("vip_lv37_en", _fixture(37, 1, 30, 20, 40))
@@ -174,6 +186,22 @@ func _task_rows(templates: Array, count: int, progress: Array, can_reroll: bool)
 	return out
 
 
+# 换成别的季（没配皮肤 = 羊皮纸）。
+func _season(fixture: Dictionary, season: int) -> Dictionary:
+	var out := fixture.duplicate(true)
+	out["season"] = season
+	return out
+
+
+func _want(shot_name: String) -> bool:
+	if _only.is_empty():
+		return true
+	for part in _only:
+		if shot_name.contains(part):
+			return true
+	return false
+
+
 # 第 3、4 步：在卖、还能买等级的状态（本季买过 8 级）。
 func _for_sale(fixture: Dictionary) -> Dictionary:
 	var out := fixture.duplicate(true)
@@ -186,6 +214,8 @@ func _for_sale(fixture: Dictionary) -> Dictionary:
 
 # 打开通行证页、再按一个按钮弹出小窗（购买窗口 / 买等级）后拍。
 func _capture_overlay(shot_name: String, fixture: Dictionary, opener: String, pass_products: Array = []) -> void:
+	if not _want(shot_name):
+		return
 	var screen := SCREEN_SCENE.instantiate()
 	screen.set_meta("ui_capture_fixture", fixture)
 	screen.set_meta("ui_capture_pass_products", pass_products)
@@ -202,6 +232,8 @@ func _capture_overlay(shot_name: String, fixture: Dictionary, opener: String, pa
 
 
 func _capture(shot_name: String, fixture: Dictionary, tasks: Dictionary = {}) -> void:
+	if not _want(shot_name):
+		return
 	var screen := SCREEN_SCENE.instantiate()
 	screen.set_meta("ui_capture_fixture", fixture)
 	if not tasks.is_empty():
@@ -218,7 +250,9 @@ func _capture(shot_name: String, fixture: Dictionary, tasks: Dictionary = {}) ->
 	await get_tree().process_frame
 
 
-func _capture_menu(with_toast := false) -> void:
+func _capture_menu(with_toast := false, suffix := "") -> void:
+	if not _want("menu_entry" + suffix):
+		return
 	var scene := load(MENU_SCENE_PATH) as PackedScene
 	var menu := scene.instantiate() as Control
 	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -229,8 +263,13 @@ func _capture_menu(with_toast := false) -> void:
 	var dot: Label = menu.get("_season_pass_dot")
 	if dot != null:
 		dot.visible = true
+	# 两套入口都拍：宝箱（没配皮肤的季）和第 1 季的贝壳框 + 书。
+	menu.call("_apply_season_pass_skin", PassSkin.PARCHMENT)
 	await _settle()
-	await _shot("menu_entry")
+	await _shot("menu_entry_chest" + suffix)
+	menu.call("_apply_season_pass_skin", PassSkin.OCEAN)
+	await _settle()
+	await _shot("menu_entry" + suffix)
 	if with_toast:
 		# 打完对局回来弹的任务完成提示（MainMenu._show_task_news）。放在最后拍：toast 会停留几秒，
 		# 先拍的话会盖到下一张截图上。

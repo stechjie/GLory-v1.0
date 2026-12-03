@@ -12,6 +12,8 @@ extends Node
 #   5. 主菜单入口、Main 路由真的接上了；表情奖励能找到图
 #   6. 任务页（第 2 步）：照着服务器画进度；「换一个」只在服务器说能换时出现；做完的写「已完成」；
 #      拉不到时提示、不假装有任务；回主菜单的完成提示文字对
+#   7. 皮肤（ui/theme/PassSkin.gd）：第 1 季海底、没配的季羊皮纸；季变了整页重搭、不留两套；
+#      羊皮纸那套在 1600×720 上两排格子也都在屏幕里；OrnateStyleBox 分段算得对
 #
 # 全程不联网：没登录时 AccountManager 在本机直接判 401。
 #
@@ -22,6 +24,9 @@ const CheckHarness := preload("res://tools/CheckHarness.gd")
 const ScreenScript := preload("res://scenes/menu/SeasonPassScreen.gd")
 const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
 const SeasonTaskNews := preload("res://scripts/account/SeasonTaskNews.gd")
+const PassSkin := preload("res://ui/theme/PassSkin.gd")
+const Ornate := preload("res://ui/theme/OrnateStyleBox.gd")
+const MenuScript := preload("res://scenes/menu/MainMenu.gd")
 
 const CHECK_NAME := "season_pass"
 
@@ -49,6 +54,9 @@ func _ready() -> void:
 	await _case_buy_levels_hold()
 	await _case_buy_levels_full()
 	await _case_track_fits_short_screen()
+	await _case_skins()
+	await _case_menu_entry_skin()
+	_case_ornate_lengths()
 	_case_captions()
 	_case_sticker_lookup()
 	_case_real_item_icons()
@@ -422,6 +430,80 @@ func _case_track_fits_short_screen() -> void:
 	await _settle()
 
 
+# --- 7. 皮肤 -------------------------------------------------------------------------
+
+# 第 1 季海底（素材包在的话）、别的季羊皮纸。季变了整页重搭：旧的那套删干净，奖励轨照样画出来。
+# 素材包没下（别的电脑）时第 1 季也是羊皮纸，这里跟着 available() 走，不会误红。
+func _case_skins() -> void:
+	var ocean_ready := PassSkin.available(PassSkin.OCEAN)
+	_h.expect(PassSkin.for_season(2) == PassSkin.PARCHMENT, "skin_unknown_season",
+		"没配皮肤的季（第 2 季）要用羊皮纸")
+	_h.expect(PassSkin.for_season(1) == (PassSkin.OCEAN if ocean_ready else PassSkin.PARCHMENT),
+		"skin_season_1", "第 1 季：图在就是海底，不在就退回羊皮纸")
+	var screen := _open(_state(0))
+	await _settle(4)
+	_h.expect(screen.skin() == PassSkin.for_season(1), "skin_applied", "页面按状态里的季换皮")
+	var track := screen.find_child("TrackPanel", true, false) as Control
+	if ocean_ready and track != null:
+		_h.expect(track.get_theme_stylebox("panel").get_script() == Ornate, "skin_track_is_ocean",
+			"海底皮肤下奖励轨用 OrnateStyleBox 画")
+	screen.apply_state(_state(0, {"season": 2}))
+	await _settle(6)
+	_h.expect(screen.skin() == PassSkin.PARCHMENT, "skin_switched", "季换成第 2 季后换回羊皮纸")
+	_h.expect(screen.find_children("ClaimAll", "", true, false).size() == 1, "skin_rebuild_single",
+		"重搭后「一键领取」只有一个（旧的那套要删干净）")
+	_h.expect(_has_claim_button(_cell(screen, "free", 2)), "skin_rebuild_track", "重搭后奖励轨照样能领")
+	var view := screen.get_viewport_rect().size
+	var vip := screen.find_child("Vip_1", true, false) as Control
+	_h.expect(vip != null and vip.get_global_rect().end.y <= view.y, "skin_parchment_fits_view",
+		"羊皮纸皮肤在 %s 上 VIP 那排也要在屏幕里" % view)
+	screen.queue_free()
+	await _settle()
+
+
+# 主菜单入口跟着皮肤换：没配皮肤的季是宝箱、没有图案层；第 1 季（入口图在）是贝壳框 + 书，
+# 摆法换成框下写字。热区要盖住框和字，右边不能伸进背包（x 1342 起）。
+func _case_menu_entry_skin() -> void:
+	var lay: Dictionary = MenuScript.PASS_ENTRY_ART
+	var hit_rect: Rect2 = lay.hit
+	_h.expect(hit_rect.encloses(lay.frame) and hit_rect.encloses(lay.text), "menu_entry_hit_covers",
+		"海底入口的热区 %s 要盖住框 %s 和字 %s" % [hit_rect, lay.frame, lay.text])
+	_h.expect(hit_rect.end.x <= 1342.0, "menu_entry_clear_of_bag", "海底入口右边 %s 伸进了背包" % hit_rect.end.x)
+	var menu := (load("res://scenes/menu/MainMenu.tscn") as PackedScene).instantiate()
+	add_child(menu)
+	await _settle(4)
+	var frame: TextureRect = menu.get("_season_pass_frame")
+	var icon: TextureRect = menu.get("_season_pass_icon")
+	if _h.expect(frame != null and icon != null, "menu_entry_layers", "主菜单通行证入口要有框和图案两层"):
+		menu.call("_apply_season_pass_skin", PassSkin.PARCHMENT)
+		_h.expect(frame.texture == MenuScript.TEX_SEASON_PASS and icon.texture == null, "menu_entry_chest",
+			"没配皮肤的季入口用宝箱、图案层空着")
+		var art := PassSkin.entry_art(PassSkin.OCEAN)
+		if not art.is_empty():
+			menu.call("_apply_season_pass_skin", PassSkin.OCEAN)
+			var scale: float = menu.get("_layout_scale")
+			_h.expect(frame.texture == art.frame and icon.texture == art.icon, "menu_entry_ocean",
+				"第 1 季入口换成贝壳框 + 书")
+			_h.expect(frame.size.is_equal_approx(lay.frame.size * scale), "menu_entry_relayout",
+				"换皮后框按海底摆法的大小摆（%s，应为 %s）" % [frame.size, lay.frame.size * scale])
+	menu.queue_free()
+	await _settle()
+
+
+# 分段长度：够长时定段按原长 × 缩放、拉段分剩下的；太短时定段一起等比缩、拉段为 0（不画出界）。
+func _case_ornate_lengths() -> void:
+	var sb := Ornate.new()
+	sb.pixel_scale = 0.5
+	var stops := PackedFloat32Array([0, 100, 200, 300, 400, 500])
+	var roomy := sb._lengths(stops, 400.0)
+	_h.expect(is_equal_approx(roomy[0], 50.0) and is_equal_approx(roomy[2], 50.0) and is_equal_approx(roomy[4], 50.0)
+		and is_equal_approx(roomy[1], 125.0) and is_equal_approx(roomy[3], 125.0), "ornate_lengths_roomy",
+		"定段 50 / 50 / 50、拉段平分 250，实际 %s" % roomy)
+	var tight := sb._lengths(stops, 75.0)
+	_h.expect(is_equal_approx(tight[0] + tight[2] + tight[4], 75.0) and tight[1] == 0.0 and tight[3] == 0.0,
+		"ornate_lengths_tight", "只有 75 长时三个定段等比缩成 25、拉段 0，实际 %s" % tight)
+
+
 func _case_buy_levels_full() -> void:
 	var screen := _open(_state(0, {"levels_bought": 50, "level_buy": {"price": 25, "cap": 50, "left": 0}}))
 	await _settle()
@@ -610,8 +692,10 @@ func _case_wiring_sources() -> void:
 	var menu := FileAccess.get_file_as_string("res://scenes/menu/MainMenu.gd")
 	var main := FileAccess.get_file_as_string("res://scenes/main/Main.gd")
 	var account := FileAccess.get_file_as_string("res://scripts/autoload/AccountManager.gd")
-	_h.expect(menu.contains("_add_hit(Vector2(1232, 16), Vector2(102, 98), _emit_season_pass"), "menu_entry",
+	_h.expect(menu.contains("_add_hit(chest.hit.position, chest.hit.size, _emit_season_pass"), "menu_entry",
 		"主菜单要有通行证入口热区")
+	_h.expect(menu.contains("_apply_season_pass_skin(PassSkin.for_season(int(body.get(\"season\", 0))))"),
+		"menu_entry_follows_season", "拉到通行证状态后入口要按这季的皮肤换图")
 	_h.expect(menu.contains("_refresh_season_pass()") and menu.contains("_set_season_pass_visible(false)"),
 		"menu_entry_hidden_until_active", "入口要默认藏着，拉到「这季有通行证」才显示")
 	_h.expect(main.contains("_menu.season_pass_requested.connect(_show_season_pass_screen)"), "main_route",

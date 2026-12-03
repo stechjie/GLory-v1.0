@@ -251,6 +251,9 @@ const MERCENARY_PORTRAIT_PATHS := {
 }
 
 var _shop_refresh_burn: PrepShopRefreshBurn
+# 皮肤预览（12-02，从皮肤祈愿点皮肤图案进来；PrepScreen._ready_spectator）：非空 = 正在预览这张皮肤。
+# 这时点刷新只演这张皮肤的刷新特效 + 本机换一批演示商品，不扣钱、不上报、不存档。由宿主在 add_child 之前设。
+var skin_preview_id := ""
 # 强引用贴图缓存：load() 只在资源仍被引用时命中引擎缓存，
 # 这里持有引用保证商店头像/宝物图标等反复刷新的贴图零重复 I/O。
 # static：PrepScreen 每回合都被 Main 重建，缓存必须跨实例存活。
@@ -3265,6 +3268,13 @@ func _on_portrait_card_hover(card: Control, hovered: bool) -> void:
 
 func _on_refresh_shop_control_pressed() -> void:
 	if _shop_refresh_burn == null or _shop_refresh_burn.is_playing():
+		return
+	# 皮肤预览：特效按**预览的那张**皮肤演（对局里按自己的皮肤），演完本机换一批演示商品
+	# （PrepBoardController._preview_reroll_shop）—— 不走下面的扣钱 / 上报 / 存档。
+	if not skin_preview_id.is_empty():
+		if _shop.refresh_emblem != null and is_instance_valid(_shop.refresh_emblem):
+			_shop.refresh_emblem.kick()
+		_shop_refresh_burn.play(Callable(self, "_preview_reroll_shop"), PrepSkin.refresh_fx_for(skin_preview_id))
 		return
 	# 本函数是刷新按钮的**前置**判定（决定放不放燃烧动画）。教程里
 	# shop_refresh_all_free() 恒真 ⇒ cost 恒 0；漏抄后 cost 会按
