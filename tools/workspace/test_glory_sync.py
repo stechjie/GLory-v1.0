@@ -342,6 +342,60 @@ class SyncSafetyTests(unittest.TestCase):
         self.assertEqual((self.state / "conflicts/run1/asset.bin").read_bytes(), b"new")
         download.assert_called_once()
 
+    def test_changed_cloud_content_updates_unedited_verified_baseline_with_missing_dates(self):
+        target = self.dest / "asset.bin"
+        for previous_version, new_version in (([1000, 1100], None), (None, [1000, 2000]), (None, None)):
+            with self.subTest(previous_version=previous_version, new_version=new_version):
+                target.write_bytes(b"old")
+                previous = sync.completed_record(dict(self.record(), version=previous_version), "checked")
+                item = dict(self.item, version=new_version)
+                with patch.object(sync, "download", side_effect=self.fake_download):
+                    kind, saved = self.call_sync(previous, item)
+                    second_kind, _ = self.call_sync(saved, item)
+                self.assertEqual(kind, "downloaded")
+                self.assertTrue(saved["applied"])
+                self.assertEqual(saved["last_synced_sha256"], hashlib.sha256(b"new").hexdigest())
+                self.assertIn(second_kind, ("checked", "skipped"))
+                self.assertEqual(target.read_bytes(), b"new")
+                self.assertEqual((self.state / "backups/run1/asset.bin").read_bytes(), b"old")
+
+    def test_missing_dates_do_not_override_edits_or_cross_drive_identity(self):
+        target = self.dest / "asset.bin"
+        previous = sync.completed_record(self.record(), "skipped")
+        for data, file_id in ((b"mod", "file1"), (b"old", "replacement")):
+            with self.subTest(data=data, file_id=file_id):
+                target.write_bytes(data)
+                item = dict(self.item, id=file_id, version=None)
+                with patch.object(sync, "download", side_effect=self.fake_download):
+                    kind, saved = self.call_sync(previous, item, force=True)
+                    retry_kind, _ = self.call_sync(saved, item)
+                self.assertEqual((kind, retry_kind), ("local_preserved", "local_preserved"))
+                self.assertEqual(target.read_bytes(), data)
+                if file_id == "replacement":
+                    self.assertNotIn("last_synced_id", saved)
+
+    def test_retry_of_legacy_conflict_with_unproven_baseline_identity_preserves_local(self):
+        target = self.dest / "asset.bin"
+        target.write_bytes(b"old")
+        previous = dict(self.record(b"new"), applied=False, sync_status="local_preserved",
+                        last_synced_sha256=hashlib.sha256(b"old").hexdigest())
+        with patch.object(sync, "download", side_effect=self.fake_download):
+            kind, saved = self.call_sync(previous, dict(self.item, version=None))
+        self.assertEqual(kind, "local_preserved")
+        self.assertNotIn("last_synced_id", saved)
+        self.assertEqual(target.read_bytes(), b"old")
+
+    def test_rejected_older_bytes_do_not_win_on_subsequent_unknown_date(self):
+        target = self.dest / "asset.bin"
+        target.write_bytes(b"old")
+        previous = sync.completed_record(dict(self.record(), version=[1000, 3000]), "downloaded")
+        with patch.object(sync, "download", side_effect=self.fake_download):
+            kind, saved = self.call_sync(previous)
+            second_kind, saved = self.call_sync(saved, dict(self.item, version=None))
+            third_kind, _ = self.call_sync(saved, dict(self.item, version=None))
+        self.assertEqual((kind, second_kind, third_kind), ("local_preserved",) * 3)
+        self.assertEqual(target.read_bytes(), b"old")
+
     def test_null_metadata_timestamps_must_not_allow_stale_skip(self):
         item = sync.parse_metadata(metadata_html([metadata_row("file1", "asset.bin", version=(None, None))]))["file1"]
         previous = dict(item, sha256=hashlib.sha256(b"old").hexdigest(), downloaded_size=3)

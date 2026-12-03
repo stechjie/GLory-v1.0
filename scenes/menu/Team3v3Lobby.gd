@@ -67,6 +67,7 @@ const TouchScrollContainer := preload("res://ui/components/TouchScrollContainer.
 var _slot_avatars: Array[TextureRect] = []
 var _friends_box: VBoxContainer
 var _friends_loading := false
+var _friends: Array = []
 # 邀请限流状态（要求 4）。只活在本场房间的内存里（界面每次进房重建，初始值自然从零开始）。
 # 服务端还会再判一次（权威），这里只是本地先拦一道：反馈即时、省一次往返。
 #
@@ -97,6 +98,7 @@ func _reload_online_friends() -> void:
 		_render_online_friends((result.get("body", {}) as Dictionary).get("friends", []))
 
 func _render_online_friends(friends: Array) -> void:
+	_friends = friends
 	for child in _friends_box.get_children():
 		_friends_box.remove_child(child)
 		child.queue_free()
@@ -447,6 +449,8 @@ var _slot_plates: Array = []
 var _slot_bases: Array = []
 var _slot_frame_bases: Array = []
 var _room_title_plate: TextureRect
+var _room_title_lbl: Label
+var _friends_title_lbl: Label
 var _start_status_lbl: Label
 var _room_id_lbl: Label
 var _start_btn: Button
@@ -503,6 +507,33 @@ func _ready() -> void:
 	_setup_asset_loader()
 	_layout()
 	_start_menu_music()
+	if not LocaleManager.locale_changed.is_connected(_on_locale_changed):
+		LocaleManager.locale_changed.connect(_on_locale_changed)
+
+
+# 房间保留同一个实例；语言切换只刷新文案，不等待新的服务器快照。
+# _room_text/tr 返回的是译文，Godot 无法从旧译文恢复翻译键。
+func _on_locale_changed(_locale: String) -> void:
+	_room_title_lbl.text = _room_text("自定义房间", "CUSTOM GAME")
+	_friends_title_lbl.text = _room_text("朋友列表", "Friends")
+	_settings_button.text = _room_text("设定", "Settings")
+	_selftest_btn.text = _room_text("自测开始", "Self-Test")
+	_phrase_btn_label.text = _room_text("＋ 快捷短语", "＋ Quick chat")
+	_type_btn_label.text = _room_text("＋ 打字", "＋ Type")
+	for button in _phrase_buttons:
+		button.text = ChatPhrases.text(int(button.get_meta("phrase_id")))
+	_refresh()
+	# 用已有好友快照重绘，语言改变不发请求、不改邀请冷却，也不打断滚动位置。
+	if _friends_box.get_child_count() > 0:
+		var friends_scroll := _friends_box.get_parent() as ScrollContainer
+		var scroll_y := friends_scroll.scroll_vertical
+		_render_online_friends(_friends)
+		_restore_scroll_position(friends_scroll, scroll_y)
+	_render_record(true)
+	if _voice_controls != null:
+		_voice_controls.refresh()
+	if _asset_lbl != null and _asset_lbl.visible:
+		_refresh_asset_progress(BattleAssetService.pending_count())
 
 # --- 开局资源预载 --------------------------------------------------------------
 #
@@ -559,6 +590,10 @@ func _process(delta: float) -> void:
 		_asset_lbl.hide()
 		set_process(false)
 		return
+	_refresh_asset_progress(pending)
+
+
+func _refresh_asset_progress(pending: int) -> void:
 	var done := maxi(0, _asset_total - pending)
 	_asset_lbl.text = _room_text("资源载入 %d%%", "Loading assets %d%%") % int(round(100.0 * float(done) / maxf(1.0, float(_asset_total))))
 
@@ -575,6 +610,8 @@ func _notification(what: int) -> void:
 		_layout()
 
 func _exit_tree() -> void:
+	if LocaleManager.locale_changed.is_connected(_on_locale_changed):
+		LocaleManager.locale_changed.disconnect(_on_locale_changed)
 	if RealtimeService.message_received.is_connected(_on_presence_push):
 		RealtimeService.message_received.disconnect(_on_presence_push)
 	if SafeArea.changed.is_connected(_layout):
@@ -655,12 +692,12 @@ func _build() -> void:
 	_add_hit(Vector2(80, 35), Vector2(143, 83), _on_back_pressed, "left", "hit_back")
 	_room_title_plate = _add_texture(TEX_TITLE, Vector2(599, 17), Vector2(475, 166))
 	_room_title_plate.name = "RoomTitlePlate"
-	_add_room_title_line(_room_text("自定义房间", "CUSTOM GAME"), 53, 28, 22, PARCH_SECTION)
+	_room_title_lbl = _add_room_title_line(_room_text("自定义房间", "CUSTOM GAME"), 53, 28, 22, PARCH_SECTION)
 	_room_id_lbl = _add_room_title_line("", 83, 24, 16, PARCH_INK)
 	_start_status_lbl = _add_room_title_line("", 106, 24, 15, PARCH_INK)
 	# 右侧朋友列表：锚定屏幕右边（edge="right"）
 	_add_texture(TEX_FRIENDS, Vector2(1340, 180), Vector2(230, 400), "right")
-	_add_label(_room_text("朋友列表", "Friends"), Vector2(1374, 228), Vector2(162, 35), 24,
+	_friends_title_lbl = _add_label(_room_text("朋友列表", "Friends"), Vector2(1374, 228), Vector2(162, 35), 24,
 		PARCH_SECTION, "right", false)
 	var friends_scroll := TouchScrollContainer.new()
 	friends_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -1626,6 +1663,7 @@ func _build_phrase_panel() -> void:
 			var btn := PrepWidgets.make_menu_button(
 				ChatPhrases.text(phrase_id), PHRASE_BTN_SIZE, PHRASE_BTN_FONT,
 				_on_phrase_picked.bind(int(phrase_id)))
+			btn.set_meta("phrase_id", int(phrase_id))
 			# 🔴 必须清掉。make_menu_button 会设 custom_minimum_size = size，
 			# 而 Control.size 的 setter 会把值 clamp 到 custom_minimum_size ——
 			# 于是 _layout() 在窗口缩小（scale < 1）时设的尺寸会被顶回原值，
@@ -1760,7 +1798,9 @@ func _build_record_panel() -> void:
 	padding.add_child(_record_list)
 
 
-func _render_record() -> void:
+func _render_record(preserve_scroll: bool = false) -> void:
+	var follow_tail := not preserve_scroll or _record_near_bottom()
+	var scroll_y := _record_scroll.scroll_vertical
 	for child in _record_list.get_children():
 		_record_list.remove_child(child)
 		child.queue_free()
@@ -1773,7 +1813,10 @@ func _render_record() -> void:
 	for entry in entries:
 		_append_record_row(entry)
 	NetworkService.room_chat_log.mark_all_seen()
-	_scroll_record_to_bottom()
+	if follow_tail:
+		_scroll_record_to_bottom()
+	else:
+		_restore_scroll_position(_record_scroll, scroll_y)
 
 
 func _append_record_row(entry: Dictionary) -> void:
@@ -1828,6 +1871,13 @@ func _scroll_record_to_bottom() -> void:
 	if not is_inside_tree() or _record_scroll == null or not is_instance_valid(_record_scroll):
 		return
 	_record_scroll.scroll_vertical = int(_record_scroll.get_v_scroll_bar().max_value)
+
+# 重绘后等容器完成排版，再恢复用户正在阅读的位置。
+func _restore_scroll_position(scroll: ScrollContainer, scroll_y: int) -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if is_inside_tree() and is_instance_valid(scroll):
+		scroll.scroll_vertical = scroll_y
 
 func _room_text(zh: String, en: String) -> String:
 	return en if _room_en() else zh

@@ -361,8 +361,10 @@ func set_pending_battle_package(package: Dictionary) -> void:
 	pending_battle_package = package.duplicate(true)
 
 func take_pending_battle_package() -> Dictionary:
-	var package := pending_battle_package.duplicate(true)
-	pending_battle_package.clear()
+	# The setter already detached this package from its producer. Hand that copy
+	# to the battle scene and give later clears or submissions a separate slot.
+	var package := pending_battle_package
+	pending_battle_package = {}
 	return package
 
 func clear_pending_battle_package() -> void:

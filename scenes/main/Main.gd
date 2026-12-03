@@ -3013,6 +3013,12 @@ func _show_game_over(local_settlement: Dictionary = {}) -> void:
 	_final_settlement_data = (local_settlement if not local_settlement.is_empty() else NetworkService.latest_match_state.get("final_settlement", {})).duplicate(true)
 	# Freeze the viewing side while the completed room still owns the local seat.
 	_final_settlement_data["local_team"] = int(local_settlement.get("local_team", GameConstants.team_of_slot(NetworkService.team_local_slot)))
+	# A terminal match_state carries both the completed round and the next prep cursor.
+	var round_source := local_settlement
+	if round_source.is_empty() and bool(NetworkService.latest_match_state.get("run_over", false)):
+		round_source = NetworkService.latest_match_state
+	var completed_round := int(round_source.get("completed_round", 0))
+	_final_settlement_data["completed_round"] = completed_round if completed_round > 0 else GameState.round_index
 	var completed_replay: Dictionary = _battle._replay_own if is_instance_valid(_battle) else NetworkService.team_replay
 	_final_settlement_data["show_details"] = preload("res://scripts/multiplayer/FinalSettlementData.gd").can_show_details(
 		_final_settlement_data, NetworkService.latest_match_state if local_settlement.is_empty() else {}, completed_replay)
@@ -4512,7 +4518,7 @@ func _game_over_body() -> String:
 		var team_result := tr("gameover_result_win") if GameState.team_run_won else tr("gameover_result_lose")
 		if TeamOutcome.is_draw(GameState.team_run_outcome):
 			team_result = tr("gameover_result_draw")
-		return tr("gameover_team_body") % [GameState.round_index, team_result, GameState.team_hp]
+		return tr("gameover_team_body") % [_final_settlement_data.get("completed_round", GameState.round_index), team_result, GameState.team_hp]
 	var last := _last_battle_result()
 	var result_text := tr("gameover_result_win") if bool(last.get("player_wins", false)) else tr("gameover_result_lose")
 	return tr("gameover_body") % [
@@ -4873,6 +4879,7 @@ func _spectate_try_game_over() -> bool:
 	_spectate_screen = "over"
 	var local := settlement.duplicate(true)
 	local["can_return_room"] = true
+	local["completed_round"] = int(match_state.get("completed_round", GameState.round_index))
 	local["local_team"] = GameConstants.team_of_slot(NetworkService.spectate_view_slot)
 	_show_game_over(local)
 	_attach_spectator_hud()

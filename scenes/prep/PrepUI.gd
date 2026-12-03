@@ -933,14 +933,24 @@ func _on_locale_changed(_locale: String) -> void:
 		_stats._refresh_popup()
 
 # 横长条九宫格：先把整张图缩到显示高度（切边按贴图像素算），只切左右两端
+# These plates use fixed art across rounds. StyleBox margins remain per control.
+static var _scaled_plate_textures: Dictionary = {}
+
+
 func _scaled_slice(path: String, k: float, left: int, right: int) -> StyleBoxTexture:
-	var src := PrepWidgets.cached_texture(path)
-	var image := src.get_image()
-	if image.is_compressed():
-		image.decompress()
-	image.generate_mipmaps()
-	var tex := ImageTexture.create_from_image(image)
-	tex.set_size_override(Vector2i(roundi(image.get_width() * k), roundi(image.get_height() * k)))
+	var tex: ImageTexture
+	var cached = _scaled_plate_textures.get(path)
+	if cached != null and cached.scale == k:
+		tex = cached.texture
+	if tex == null:
+		var src := PrepWidgets.cached_texture(path)
+		var image := src.get_image()
+		if image.is_compressed():
+			image.decompress()
+		image.generate_mipmaps()
+		tex = ImageTexture.create_from_image(image)
+		tex.set_size_override(Vector2i(roundi(image.get_width() * k), roundi(image.get_height() * k)))
+		_scaled_plate_textures[path] = {"scale": k, "texture": tex}
 	var sb := StyleBoxTexture.new()
 	sb.texture = tex
 	sb.texture_margin_left = left * k

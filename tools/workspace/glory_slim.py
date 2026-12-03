@@ -50,6 +50,10 @@ def closure(files, dependencies, texts, project):
     for owner, text in texts.items():
         # This exact expression classifies model paths; it never loads a directory.
         text = re.sub(r'''\.(?:begins_with|globalize_path)\(\s*["']res://(?:assets/models/)?["']\s*\)''', '', text)
+        if owner == 'scripts/qa/battle_hotpath_benchmark.gd':
+            # The benchmark hashes the explicit source manifest rather than traversing res://.
+            text = re.sub(r'''(?m)^\s*var resource_path:\s*String\s*=\s*["']res://["']\s*\+\s*path\s*$''',
+                          '', text)
         for value in re.findall(r'''["']([^"'\n]+)["']''', text):
             reference(owner, value)
     roots = {p for p in files if Path(p).suffix in {'.gd', '.gdshader', '.json', '.cfg', '.csv', '.txt', '.gdextension'}}

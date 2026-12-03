@@ -61,6 +61,18 @@ class ReachabilityTests(unittest.TestCase):
         seen, _ = closure(files, {}, {'scripts/load.gd': 'DirAccess.open("res://")'}, '')
         self.assertIn('assets/unused.png', seen)
 
+    def test_benchmark_source_hashing_does_not_keep_unrelated_art(self):
+        benchmark = 'scripts/qa/battle_hotpath_benchmark.gd'
+        manifest = 'scripts/qa/hotpath_baseline_manifest.gd'
+        files = {benchmark, manifest, 'assets/used.png', 'assets/unused.png'}
+        texts = {
+            benchmark: '\t\tvar resource_path: String = "res://" + path\n',
+            manifest: 'const DATA = {"current_sources": {"assets/used.png": "digest"}}',
+        }
+        seen, _ = closure(files, {}, texts, '')
+        self.assertIn('assets/used.png', seen)
+        self.assertNotIn('assets/unused.png', seen)
+
     def test_project_entrypoint_and_autoload_root(self):
         files = {'assets/boot.tscn', 'assets/boot.png'}
         seen, _ = closure(files, {'assets/boot.tscn': ['res://assets/boot.png']}, {},

@@ -123,6 +123,11 @@ func update_from_fighter(fighter: Dictionary) -> void:
 	# 破盾演出一帧都放不出来 —— 那等于没做。
 	_set_effect_visible("shield", shield_now > 0 or _shield_phase == ShieldPhase.BREAK)
 	var statuses: Dictionary = fighter.get("statuses", _EMPTY_STATUS_FIELDS)
+	# Reconcile once when the last regular effect disappears. Shield and pulse
+	# were already advanced above and keep their own transitions.
+	if statuses.is_empty() \
+			and (_active_kinds.is_empty() or (_active_kinds.size() == 1 and _active_kinds[0] == "shield")):
+		return
 	# Iterate the fixed definitions without allocating per-fighter dictionaries,
 	# key arrays or an unused remaining-duration map on every rendered frame.
 	for kind in EFFECTS:
@@ -247,16 +252,34 @@ func _process(delta: float) -> void:
 			var desired_texture: Texture2D = SHIELD_STEADY_TEXTURE if steady else SHIELD_EVENT_TEXTURE
 			if sprite.texture != desired_texture:
 				sprite.texture = desired_texture
-			sprite.scale = (cfg.scale as Vector3) * visual.y
-			sprite.position.x = 0.0
-			sprite.position.y = 0.0
+			# Node3D setters dirty transforms even when the value is unchanged.
+			# Keep every shield phase/tick, but leave an identical pose untouched.
+			var shield_scale := (cfg.scale as Vector3) * visual.y
+			if sprite.scale != shield_scale:
+				sprite.scale = shield_scale
+			var shield_position := sprite.position
+			shield_position.x = 0.0
+			shield_position.y = 0.0
+			if sprite.position != shield_position:
+				sprite.position = shield_position
 			sprite.modulate.a = visual.x
 			continue
 		var pulse := 1.0 + sin(t * 2.1 + float(kind.length())) * float(cfg.pulse)
-		sprite.scale = (cfg.scale as Vector3) * pulse
-		sprite.position.x = float(_slot_x.get(kind, 0.0))
-		sprite.position.y = sin(t * 1.6 + float(kind.length())) * float(cfg.bob)
-		sprite.rotation.z += float(cfg.rot) * delta
+		var effect_scale := (cfg.scale as Vector3) * pulse
+		if sprite.scale != effect_scale:
+			sprite.scale = effect_scale
+		# Preserve z while applying both animated coordinates with one setter.
+		var effect_position := sprite.position
+		effect_position.x = float(_slot_x.get(kind, 0.0))
+		effect_position.y = sin(t * 1.6 + float(kind.length())) * float(cfg.bob)
+		if sprite.position != effect_position:
+			sprite.position = effect_position
+		var rotation_step := float(cfg.rot) * delta
+		if rotation_step != 0.0:
+			var effect_rotation := sprite.rotation
+			effect_rotation.z += rotation_step
+			if sprite.rotation != effect_rotation:
+				sprite.rotation = effect_rotation
 		sprite.modulate.a = float(cfg.alpha) * (0.9 + 0.1 * sin(t * 2.7 + float(kind.length())))
 	# 循环结束后再收掉破盾精灵，避免在遍历中修改 _active_kinds。
 	if _shield_hide_pending:

@@ -120,12 +120,20 @@ func _ready() -> void:
 
 # 端点取自真实边界：段中心放在两点中间，长度等于两点距离，并转到两点连线方向（只在水平面内）。
 func fit_between(a: Vector3, b: Vector3) -> void:
-	position = (a + b) * 0.5
+	var center := (a + b) * 0.5
+	if position != center:
+		position = center
 	var span := b - a
 	span.y = 0.0
 	barrier_length = span.length()
 	if span.length_squared() > 0.0001:
-		rotation.y = atan2(span.x, span.z)
+		var yaw := atan2(span.x, span.z)
+		# Compare the exact stored Vector3 value, preserving even tiny rotations.
+		# An identical Euler write invalidates every descendant transform.
+		var desired_rotation := rotation
+		desired_rotation.y = yaw
+		if rotation != desired_rotation:
+			rotation = desired_rotation
 
 
 func set_low_quality(enabled: bool) -> void:

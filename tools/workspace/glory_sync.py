@@ -310,6 +310,19 @@ def completed_record(record, kind):
     return result
 
 
+def applied_baseline_id(previous):
+    """Identify the Drive file whose bytes were actually applied at this path."""
+    if not previous:
+        return None
+    if previous.get("applied") is True and previous.get("last_synced_sha256") == previous.get("sha256"):
+        return previous.get("id")
+    if previous.get("applied") is False:
+        # Older conflict records retained a hash across changes of Drive ID.
+        # Their id identifies the rejected candidate, not necessarily the baseline.
+        return previous.get("last_synced_id")
+    return None
+
+
 def preserve_local(relative, record, previous, snapshot, remote_ns, reason, temp, state_dir, run_id):
     # sha256 remains the verified *cloud* hash; never label local edits as synced.
     last_synced = (previous or {}).get("last_synced_sha256")
@@ -331,6 +344,12 @@ def preserve_local(relative, record, previous, snapshot, remote_ns, reason, temp
                   local_copy=dict(sha256=local_sha, modified_time_ns=local_ns))
     if last_synced:
         result["last_synced_sha256"] = last_synced
+        # Only a time-ambiguous comparison can be retried using this baseline.
+        # A known older/equal candidate must not win if its metadata later vanishes.
+        if reason in ("remote_mtime_unknown", "local_mtime_unknown"):
+            baseline_id = applied_baseline_id(previous)
+            if baseline_id and baseline_id == record["id"]:
+                result["last_synced_id"] = baseline_id
     return "local_preserved", result
 
 
@@ -408,6 +427,12 @@ def sync_one(relative, item, previous, dest, state_dir, run_id, force):
                   "local_mtime_unknown" if local_ns is None else
                   "same_mtime" if remote_ns == local_ns else
                   "remote_older" if remote_ns < local_ns else None)
+        if (reason in ("remote_mtime_unknown", "local_mtime_unknown")
+                and applied_baseline_id(previous) == item["id"]
+                and previous.get("last_synced_sha256") == current["sha256"]):
+            # The same Drive file changed since its last verified application.
+            # Local bytes still match that baseline, even if Drive omitted dates.
+            reason = None
         if reason:
             return preserve_local(relative, record, previous, current, remote_ns, reason, temp, state_dir, run_id)
         backup = local_path(state_dir, "backups/" + run_id + "/" + relative)
@@ -448,12 +473,13 @@ def main():
             raise ValueError("另一个同步或资源快照正在运行，请稍后重试。")
         print("云端→本地：" + str(dest), flush=True)
         print("范围：" + ("完整云端目录（包含历史备份）" if args.all else "assets/（其余内容为备份，不同步）"), flush=True)
-        print("覆盖规则：仅可信云端时间严格较新时替换；本地较新、同时间、时间未知和同步期间编辑均保留。--force 也遵循此规则。", flush=True)
+        print("覆盖规则：可信云端时间较新时替换。时间未知时，仅同一 Drive 文件已发生变化且本地仍匹配已应用的 SHA-256 基线才替换。--force 也遵循此规则。", flush=True)
         print("内容与已同步记录一致时沿用其修改时间；本地内容有改动才使用本地文件修改时间，避免下载/复制/touch 改变版本优先级。", flush=True)
         files, directories = scan(FOLDER_ID, args.all, args.workers)
         inventory = dict(folder_id=FOLDER_ID, scope="all" if args.all else "resources", scanned_at=run_id,
                          files=files, directories=directories)
-        write_json(state_dir / "remote-inventory.json", inventory)
+        inventory_name = "remote-inventory-preview.json" if args.dry_run else "remote-inventory.json"
+        write_json(state_dir / inventory_name, inventory)
         known_bytes = sum(int(x["size"] or 0) for x in files.values())
         uncertain = sum(remote_mtime_ns(x) is None for x in files.values())
         print(f"扫描完成：{len(files)} 文件，已知大小 {known_bytes / 1e9:.2f} GB；{uncertain} 个无精确元数据的文件将重新下载检查。", flush=True)

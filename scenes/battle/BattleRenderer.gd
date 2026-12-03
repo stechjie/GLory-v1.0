@@ -25,7 +25,14 @@ var _frame_living_pos: PackedVector2Array = PackedVector2Array()
 # id -> fighter dict for this frame. Facing needs to resolve a target uid back
 # to a unit; holding the references costs nothing and keeps the lookup O(1).
 var _frame_fighter_by_id: Dictionary = {}
+var _facing_target_ids := PackedStringArray()
+var _facing_target_positions := PackedVector2Array()
+var _facing_target_teams := PackedStringArray()
+var _nearest_enemy_by_id: Dictionary = {}
 var _visual_pos_cache: Dictionary = {}
+# World mappings live only inside the synchronous _refresh_visuals pass.
+var _visual_world_pos_cache: Dictionary = {}
+var _visual_world_cache_active := false
 # One immutable display offset per actor. It is chosen once when the actor first
 # enters the battle and never re-solved from neighbours, so presentation cannot
 # add sideways drift, catch-up motion, or a second "settle" after stopping.
@@ -102,24 +109,19 @@ func _refresh_visuals() -> void:
 	var facing_delta := _model_facing_delta()
 	# Compute the living set ONCE per frame and reuse it everywhere.
 	var living := BattleSim.living_units(_state)
+	_visual_world_cache_active = true
 	_begin_visual_frame(living, facing_delta)
-	var living_ids := {}
-	var player_alive := 0
-	var enemy_alive := 0
-	for f in living:
-		living_ids[_visual_id(f)] = true
-		if str(f.get("team", "")) == "player":
-			player_alive += 1
-		else:
-			enemy_alive += 1
-	if not _selected_battle_unit_id.is_empty() and not living_ids.has(_selected_battle_unit_id):
+	if not _selected_battle_unit_id.is_empty() and not _frame_fighter_by_id.has(_selected_battle_unit_id):
 		_selected_battle_unit_id = ""
-	_sync_unit_nodes(_state.get("player", []), living_ids)
-	_sync_unit_nodes(_state.get("enemy", []), living_ids)
+	_sync_unit_nodes(living, _frame_fighter_by_id)
 	_sync_3d_model_nodes(living, facing_delta)
 	# These HUD labels are hidden — only rebuild their text if actually shown.
 	if _battle_state_lbl != null and _battle_state_lbl.visible:
-		_battle_state_lbl.text = tr("battle_state") % [player_alive, enemy_alive, float(_state.get("elapsed", 0.0)), tr("battle_ended_suffix") if _finished else ""]
+		var player_alive := 0
+		for f in living:
+			if str(f.get("team", "")) == "player":
+				player_alive += 1
+		_battle_state_lbl.text = tr("battle_state") % [player_alive, living.size() - player_alive, float(_state.get("elapsed", 0.0)), tr("battle_ended_suffix") if _finished else ""]
 	_refresh_frenzy_hud()
 	# Per-unit: only the things that actually change each frame (position + HP fill).
 	for f in living:
@@ -168,6 +170,8 @@ func _refresh_visuals() -> void:
 	_refresh_damage_counter()
 	if _summary_lbl != null and _summary_lbl.visible:
 		_refresh_summary()
+	_visual_world_pos_cache.clear()
+	_visual_world_cache_active = false
 
 
 func _crimson_drum_stack_count(f: Dictionary) -> int:
@@ -242,8 +246,7 @@ func _fighter_display_color(f: Dictionary) -> Color:
 	return Color(0.35, 0.85, 1.0) if _display_team(f) == "player" else Color(1.0, 0.42, 0.30)
 
 func _position_unit_node(node: Control, f: Dictionary) -> void:
-	var visual_pos := _visual_sim_pos_for_fighter(f)
-	var world_pos := _sim_to_world_pos(visual_pos)
+	var world_pos := _visual_world_pos_for_fighter(f)
 	var mapped := _world_to_arena(Vector3(world_pos.x, battle_unit_y_offset, world_pos.z))
 	node.position = mapped - UNIT_VISUAL_OFFSET
 	# Units lower on the arena should visually stand in front of units behind them.
@@ -425,9 +428,19 @@ const SHIELD_COLOR := Color("39bafa")
 const SHIELD_DRAIN_SEC := 0.12
 
 static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0.0) -> void:
-	var health := clampf(float(fighter.get("hp", 0)), 0.0, maxf(1.0, float(fighter.get("max_hp", 1))))
+	var real_maximum := maxf(1.0, float(fighter.get("max_hp", 1)))
+	# Clone bars use their body's display scale, but gameplay HP stays clamped
+	# to the clone's real maximum and execute markers retain that real scale.
+	var maximum := maxf(real_maximum, float(fighter.get("hp_bar_max", 0)))
+	var health := clampf(float(fighter.get("hp", 0)), 0.0, real_maximum)
 	var shield_value := maxf(0.0, float(fighter.get("shield", 0))) if health > 0.0 else 0.0
-	var maximum := maxf(1.0, float(fighter.get("max_hp", 1)))
+	# Replays render several times between simulation ticks. A settled bar
+	# only needs new geometry when a value changes. A seek (delta 0) always snaps.
+	if delta > 0.0 and hp.get_meta(&"health_geometry_settled", false) \
+			and hp.get_meta(&"last_health") == health and hp.get_meta(&"last_max_health") == maximum \
+			and hp.get_meta(&"last_real_max_health", -1.0) == real_maximum \
+			and hp.get_meta(&"shield_target") == shield_value:
+		return
 	var hp_ratio := health / maximum
 	var has_shield := shield_value > 0.0
 	var shown_shield := shield_value
@@ -445,6 +458,7 @@ static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0
 	hp.set_meta("shield_target", shield_value)
 	hp.set_meta("last_health", health)
 	hp.set_meta("last_max_health", maximum)
+	hp.set_meta(&"last_real_max_health", real_maximum)
 	# Missing HP remains empty only when HP + shield does not fill the original
 	# capacity. A full-health unit with any shield has no artificial black tail.
 	var capacity := maxf(maximum, health + shown_shield)
@@ -458,7 +472,9 @@ static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0
 		background.size.x = HP_FILL_WIDTH + 6.0
 		# BattleVfx's execute marker uses this same HP scale, including the small
 		# minimum visible blue segment. The gameplay threshold is untouched.
-		background.set_meta("hp_max_width", health_width / hp_ratio if hp_ratio > 0.0 else HP_FILL_WIDTH)
+		# 斩杀线按**真实**最大生命算（分身的 hp_bar_max 只是把血条画短，不改斩杀阈值）。
+		var real_ratio := health / real_maximum
+		background.set_meta("hp_max_width", health_width / real_ratio if hp_ratio > 0.0 and real_ratio > 0.0 else HP_FILL_WIDTH)
 	var shield := hp.get_meta("shield_fill") as ColorRect if hp.has_meta("shield_fill") else null
 	if is_instance_valid(shield):
 		shield.position = hp.position + Vector2(health_width, 0.0)
@@ -476,19 +492,21 @@ static func _sync_health_segments(hp: ColorRect, fighter: Dictionary, delta := 0
 		empty.position = hp.position + Vector2(filled_width, 0.0)
 		empty.size = Vector2(maxf(0.0, HP_FILL_WIDTH - filled_width), HP_FILL_HEIGHT)
 		empty.visible = health > 0.0 and empty.size.x > 0.0
-	_sync_hp_trail(hp, health_width, health > 0.0, delta)
+	var trail_settled := _sync_hp_trail(hp, health_width, health > 0.0, delta)
+	hp.set_meta(&"health_geometry_settled", trail_settled and shown_shield == shield_value)
 
 
 # 掉血残影：血量降下去时，掉的那段先保持 TRAIL_HOLD_SEC，再以固定速度缩回到当前血量。
 # 连续挨打会重新计时，所以一串快速伤害看起来是一整段一起退。
 # 回血、死亡、没有帧间隔的调用（初始化、跳帧、检查脚本）一律直接对齐，不留残影。
-static func _sync_hp_trail(hp: ColorRect, health_width: float, alive: bool, delta: float) -> void:
+static func _sync_hp_trail(hp: ColorRect, health_width: float, alive: bool, delta: float) -> bool:
 	var trail := hp.get_meta("hp_trail") as ColorRect if hp.has_meta("hp_trail") else null
 	if not is_instance_valid(trail):
-		return
+		return true
 	var shown := float(hp.get_meta("trail_width", health_width))
 	var last := float(hp.get_meta("trail_last_health_width", health_width))
-	if not alive or delta <= 0.0 or health_width >= shown:
+	var settled := not alive or delta <= 0.0 or health_width >= shown
+	if settled:
 		shown = health_width
 		hp.set_meta("trail_hold", 0.0)
 	else:
@@ -505,6 +523,7 @@ static func _sync_hp_trail(hp: ColorRect, health_width: float, alive: bool, delt
 	trail.position = hp.position
 	trail.size = Vector2(shown, HP_FILL_HEIGHT)
 	trail.visible = alive and shown > health_width + 0.5
+	return settled
 
 
 # 底框四角圆角：所有血条共用一份材质（底框尺寸固定为 HP_BG_SIZE）。
@@ -1926,7 +1945,7 @@ func _actor_team_color(f: Dictionary) -> Color:
 	return Color(0.25, 0.85, 1.0, 0.48) if _display_team(f) == "player" else Color(1.0, 0.34, 0.18, 0.52)
 
 func _position_3d_model_node(model_node: Node3D, f: Dictionary, facing_delta: float) -> void:
-	var pos := _sim_to_world_pos(_visual_sim_pos_for_fighter(f))
+	var pos := _visual_world_pos_for_fighter(f)
 	var world_pos := Vector3(pos.x, battle_unit_y_offset, pos.z)
 	# Node3D setters invalidate every descendant even for identical values.
 	# Keep all movement samples, but leave stationary model trees untouched.
@@ -2012,13 +2031,17 @@ func _dir_to_fighter_id(here: Vector2, target_id: String) -> Vector2:
 	var target: Variant = _frame_fighter_by_id.get(target_id)
 	if typeof(target) != TYPE_DICTIONARY:
 		return Vector2.ZERO
-	var pos := _sim_to_world_pos(_visual_sim_pos_for_fighter(target))
+	var pos := _visual_world_pos_for_fighter(target)
 	var dir := Vector2(pos.x, pos.z) - here
 	return dir.normalized() if dir.length() > 0.001 else Vector2.ZERO
 
 func _dir_to_nearest_enemy(here: Vector2, f: Dictionary) -> Vector2:
 	var my_team := str(f.get("team", ""))
 	var my_id := _visual_id(f)
+	# Cache the target ID, so aiming still uses this display frame's interpolation.
+	var reusable := is_same(_frame_fighter_by_id.get(my_id), f)
+	if reusable and _nearest_enemy_by_id.has(my_id):
+		return _dir_to_fighter_id(here, _nearest_enemy_by_id[my_id])
 	# Rank on the raw sim positions already gathered this frame (cheap, no
 	# separation pass), then take the winner's visual position for the aim.
 	var my_sim := Vector2(float(f.pos.x), float(f.pos.y))
@@ -2037,6 +2060,8 @@ func _dir_to_nearest_enemy(here: Vector2, f: Dictionary) -> Vector2:
 		if dist < best_dist:
 			best_dist = dist
 			best_id = id
+	if reusable:
+		_nearest_enemy_by_id[my_id] = best_id
 	return _dir_to_fighter_id(here, best_id)
 
 # Spawn pose, held only until the first facing update snaps the model onto its
@@ -2071,10 +2096,12 @@ func _apply_formation_intro_visibility(id: String, fighter: Dictionary) -> void:
 # displayed == simulator exactly, and in between it stays on that segment.
 func _begin_visual_frame(living: Array, _delta: float = 0.0) -> void:
 	_visual_pos_cache.clear()
+	_visual_world_pos_cache.clear()
 	_frame_living_ids.clear()
 	_frame_living_pos.clear()
 	_frame_fighter_by_id.clear()
-	var living_ids := {}
+	var current_teams: PackedStringArray
+	var released := _visual_lane_releases()
 	for f in living:
 		if typeof(f) != TYPE_DICTIONARY:
 			continue
@@ -2086,21 +2113,50 @@ func _begin_visual_frame(living: Array, _delta: float = 0.0) -> void:
 		var offset := offset_value as Vector2 if offset_value is Vector2 else Vector2.ZERO
 		_frame_living_ids.append(id)
 		_frame_living_pos.append(raw)
+		current_teams.append(str(f.get("team", "")))
 		_frame_fighter_by_id[id] = f
 		var shown := _visual_interp_raw_pos(id, raw)
-		_visual_pos_cache[id] = _clamp_visual_sim_pos(BattleSimShared.constrain_fighter_position(f, _state, shown + offset))
-		living_ids[id] = true
+		_visual_pos_cache[id] = _clamp_visual_sim_pos(BattleSimShared.constrain_fighter_position(f, _state, shown + offset, released))
+		if _visual_world_cache_active:
+			_visual_world_pos_cache[id] = _sim_to_world_pos(_visual_pos_cache[id])
 	for stale_id in _fixed_visual_offset_by_id.keys():
-		if not living_ids.has(stale_id):
+		if not _frame_fighter_by_id.has(stale_id):
 			_fixed_visual_offset_by_id.erase(stale_id)
+	# Order is part of the key because equal-distance targets follow roster order.
+	if (_facing_target_ids != _frame_living_ids \
+			or _facing_target_positions != _frame_living_pos or _facing_target_teams != current_teams):
+		_nearest_enemy_by_id.clear()
+		_facing_target_ids = _frame_living_ids.duplicate()
+		_facing_target_positions = _frame_living_pos.duplicate()
+		_facing_target_teams = current_teams
+
+
+func _visual_lane_releases() -> Array:
+	# Both walls depend on the same roster for every fighter in this synchronous pass.
+	if not GameState.team_mode or GameState.round_index == GameState.FINAL_ROUND:
+		return []
+	return [BattleSimShared._boundary_released(_state, 0), BattleSimShared._boundary_released(_state, 1)]
+
+
+const _NO_BATCH_LANE_RELEASES: Array = []
+
+func _visual_world_pos_for_fighter(f: Dictionary) -> Vector3:
+	var id := _visual_id(f)
+	var cached: Variant = _visual_world_pos_cache.get(id)
+	if cached is Vector3:
+		return cached as Vector3
+	return _sim_to_world_pos(_visual_sim_pos_for_id(f, id, _NO_BATCH_LANE_RELEASES))
 
 
 func _visual_sim_pos_for_fighter(f: Dictionary) -> Vector2:
-	var id := _visual_id(f)
+	return _visual_sim_pos_for_id(f, _visual_id(f), _NO_BATCH_LANE_RELEASES)
+
+
+func _visual_sim_pos_for_id(f: Dictionary, id: String, released: Array) -> Vector2:
 	var cached: Variant = _visual_pos_cache.get(id)
 	if cached is Vector2:
 		return cached as Vector2
-	return _clamp_visual_sim_pos(BattleSimShared.constrain_fighter_position(f, _state, Vector2(float(f.pos.x), float(f.pos.y))))
+	return _clamp_visual_sim_pos(BattleSimShared.constrain_fighter_position(f, _state, Vector2(float(f.pos.x), float(f.pos.y)), released))
 
 
 # 9.25：模拟坐标已经按准备阶段的 4×4 真实间距摆放（BattleSimShared.board_cell_pos），
@@ -2145,12 +2201,15 @@ func _visual_interp_snap() -> void:
 	_interp_alpha = 1.0
 
 func reset_visual_position_state() -> void:
+	_visual_world_pos_cache.clear()
+	_visual_world_cache_active = false
 	_visual_interp_snap()
 	_visual_pos_cache.clear()
 	_fixed_visual_offset_by_id.clear()
 	_frame_living_ids.clear()
 	_frame_living_pos.clear()
 	_frame_fighter_by_id.clear()
+	_nearest_enemy_by_id.clear()
 
 func _display_unit_def_for_fighter(f: Dictionary) -> Dictionary:
 	return UnitVisualResolverScript.resolve_for_fighter(f)

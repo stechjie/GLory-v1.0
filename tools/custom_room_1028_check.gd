@@ -66,6 +66,10 @@ func ended(s: Server) -> Dictionary:
 func _ready() -> void:
 	call_deferred("run")
 func run() -> void:
+	if OS.get_cmdline_user_args().has("--settlement-round-only"):
+		await _check_round_summary()
+		h.finish(get_tree())
+		return
 	var s=server()
 	var r=room(s)
 	for phase in ["prep","battle","result","closed"]:
@@ -210,5 +214,97 @@ func run() -> void:
 			h.expect(preload("res://ui/components/GloryToast.gd")._last_text == NetworkService.custom_room_error_text(reason,locale=="en"),"return_toast_"+locale+reason,"The actual toast uses the authoritative localized reason")
 			main.queue_free()
 	LocaleManager.set_locale(saved_locale)
+	await _check_round_summary()
 	panel.queue_free()
 	h.finish(get_tree())
+
+# Feed the public end-of-match fields seen in a normal iPhone 137 custom match.
+# The test instantiates the production summary and reads the visible body label.
+func _check_round_summary() -> void:
+	var main := SettlementMain.new()
+	add_child(main)
+	GameState.tutorial_mode = false
+	GameState.team_mode = true
+	GameState.round_index = 15
+	var state := {"protocol": NetworkConfig.NETWORK_PROTOCOL_VERSION,
+		"completed_round": 15, "round_index": 16, "kind": "boss", "run_over": true,
+		"team_hp": 0, "enemy_team_hp": 50, "team_run_won": false, "run_outcome": TeamOutcome.TEAM_B,
+		"final_settlement": {"mode": "custom", "kind": "boss", "show_details": true}}
+	NetworkService.latest_match_state = state.duplicate(true)
+	await main._finish_server_authoritative_team_battle({})
+	_expect_round(main, 15, "lose", "normal_early_loss")
+	h.expect(GameState.round_index == 16, "next_prep_cursor", "Displaying the finished round must preserve the server cursor")
+	if OS.get_cmdline_user_args().has("--hold-round-summary"):
+		await get_tree().create_timer(15.0).timeout
+
+	NetworkService._rpc_receive_match_state({"completed_round": 14, "round_index": 15})
+	h.expect(NetworkService.latest_match_state.get("completed_round") == 15, "ignore_earlier_result", "A stale receipt cannot replace the terminal result")
+	NetworkService.latest_match_state.clear()
+	GameState.round_index = 7
+	main._show_game_over_summary()
+	_expect_round(main, 15, "lose", "redraw_after_transport_cleared")
+
+	state["team_hp"] = 1
+	state["enemy_team_hp"] = 0
+	state["team_run_won"] = true
+	state["run_outcome"] = TeamOutcome.TEAM_A
+	main._on_resume_completed({"run_over": true, "completed_settlement": state.duplicate(true)})
+	_expect_round(main, 15, "win", "reconnect_early_win")
+
+	var last := int(GameState.FINAL_ROUND)
+	state["completed_round"] = last
+	state["round_index"] = last
+	state["enemy_team_hp"] = 1
+	state["run_outcome"] = TeamOutcome.DRAW
+	state["team_run_won"] = false
+	GameState.round_index = last
+	NetworkService.latest_match_state = state.duplicate(true)
+	await main._finish_server_authoritative_team_battle({})
+	_expect_round(main, last, "draw", "capped_final_draw")
+
+	for old_value in [-1, 0]:
+		state["round_index"] = 9
+		if old_value < 0:
+			state.erase("completed_round")
+		else:
+			state["completed_round"] = old_value
+		main._on_resume_completed({"run_over": true, "completed_settlement": state.duplicate(true)})
+		_expect_round(main, 9, "draw", "legacy_" + str(old_value))
+
+	NetworkService.latest_match_state = {"run_over": true, "completed_round": 19}
+	main._show_game_over({"mode": "local", "completed_round": 8})
+	_expect_round(main, 8, "draw", "local_room_uses_own_settlement")
+	main._show_game_over({"mode": "local"})
+	_expect_round(main, 9, "draw", "local_room_ignores_previous_network_match")
+
+	var prior_view := NetworkService.spectate_state
+	var prior_matches := NetworkService.spectate_match_states
+	NetworkService.spectate_state = {"battle_id": "round-summary-fixture"}
+	NetworkService.spectate_match_states = {"round-summary-fixture": {
+		NetworkService.spectate_view_slot: {"completed_round": 11, "final_settlement": {"mode": "custom"}}
+	}}
+	main._spectate_try_game_over()
+	_expect_round(main, 11, "draw", "spectator_uses_watched_match_round")
+	NetworkService.spectate_state = prior_view
+	NetworkService.spectate_match_states = prior_matches
+
+	GameState.tutorial_mode = true
+	main._show_game_over({"completed_round": 8})
+	var body = main.get_child(0)._body_label.text
+	h.expect(body == tr("gameover_body") % [9, tr("gameover_result_win"), GameState.player_formation_hp, GameState.enemy_formation_hp],
+		"tutorial_uses_tutorial_round", "Tutorial keeps its own round number and formation result")
+	GameState.tutorial_mode = false
+	GameState.team_mode = false
+	main._show_game_over({"completed_round": 8})
+	body = main.get_child(0)._body_label.text
+	var last_result := tr("gameover_result_win") if bool(main._last_battle_result().get("player_wins", false)) else tr("gameover_result_lose")
+	h.expect(body == tr("gameover_body") % [9, last_result, GameState.player_formation_hp, GameState.enemy_formation_hp],
+		"single_player_uses_own_round", "Single-player keeps its own round number and result")
+	main.queue_free()
+
+
+func _expect_round(main: SettlementMain, expected: int, outcome: String, code: String) -> void:
+	var screen = main.get_child(0)
+	var text := tr("gameover_team_body") % [expected, tr("gameover_result_" + outcome), GameState.team_hp]
+	h.expect(screen._body_label.text == text and screen.result_kind == outcome, code,
+		"Expected %s / %s, got %s / %s" % [outcome, text, screen.result_kind, screen._body_label.text])

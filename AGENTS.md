@@ -242,3 +242,18 @@ DTLS 证书**不用换**（CN 是 `glory-battle`，按指纹 pin、不校验主�
 - 在外层工作区执行 `./tools/build_android_production_patch.sh --check` 核验基线；执行 `./tools/build_android_production_patch.sh` 从当前本地代码、资源生成正式 Android 累积补丁。入口读取上述默认指针，重新精简并调用 `export_patch.py`；输出在 `build/patch-android-production/`。无差异时记录 `no_changes`，不造空补丁。
 - 引擎、原生输入、工程设置、导出策略或不可变启动器不兼容时停止，重新构建全量包；不得用旧快照覆盖不兼容的新输入来强行通过。具体保留规则与调用说明见固定目录 `README.txt`。
 - 此入口只构建本地 patch，不上传、不更新服务器、不自动发布。Android 正式基线与 iOS 100、测试服及旧内部双平台 nightly 独立；不把本次基线写入旧 nightly 任务。构建、上传、提审和获批状态分别以本次 `delivery/google-play-review-20261114/` 证据为准。
+
+### 2026-11-29 双端正式送审补丁基线
+
+- App Store `1.0.2 (143)` 和 Google Play `1.0.2 (85)` 共同使用提交 `fe6e4bad9b43afc818e1a562a089d237f3a63bcd` 和合并资源指纹 `5246b6ecc1cb6317e509fc5d8f5bd658f4be2ec031e15837cde3a05b343fa752`。本机 Git 标签为 `glory-prod-review-1.0.2-ios143-android85`。源码归档、4,799 个原始资源文件和版本清单固定在外层 `build/patch-baselines/glory-20261129-prod-review-143-85/`。
+- iOS 143 使用 `glory-ios-20261129-prod-review143`，Android 85 使用 `glory-android-20261129-prod-review85`。两端的正式制品、精简 `base.zip`、`base.export.json`、补丁配置及校验记录位于外层 `build/patch-baselines/<base_id>/`。按玩家安装包的 `base_id` 选对应目录，精简基线随原包长期保留。
+- 在外层核验 Android 85 时运行 `./tools/build_android_production_patch.sh --pointer build/patch-baselines/glory-android-20261129-prod-review85/patch-pointer.json --check`。确认当次目标源码和资源后，去掉 `--check` 可本地构建该基线的累积补丁。iOS 143 使用该目录说明中的隔离 stage 和 `tools/workspace/export_patch.py`。清理旧构建目录时保留这两个目录和共同源码资源归档。Android 67 的旧默认指针继续供以 67 为目标的流程使用。
+
+### 按最新客户端发布补丁
+
+在外层使用 `$glory-publish-test-patch` 或 `$glory-publish-production-patch`。两端各自在目标渠道取实际可安装的版本号与构建号，然后执行 `python3 ./tools/glory_patch_release_base.py --environment "$env_name" --platform "$platform" --version "$version" --build "$build"`。历史的固定版本用于复现，通用发布时重新选取匹配归档。激活后用 `python3 ./tools/glory_verify_published_patch.py --environment "$env_name" --platform "$platform" --patch "$zip" --seq "$seq"` 验证公网分发。环境分别为 `test` 或 `production`。[完整发布和恢复步骤](docs/releases/client-patch-publishing.md)
+
+### 复现送审版本问题与测试补丁
+
+- 按 2026-11-29 双端送审版本复现问题时，iOS 使用测试包 144 对应送审 143，Android 使用测试包 86 对应送审 85。测试派生提交为 `f141d6dc5d8637cf07a327c4e837893794c5a338`，改动范围为账号、战斗地址和测试服公开证书。原始资源清单与送审包一致。
+- 外层 `build/patch-baselines/current-test-review-parity.json` 记录这组基线及哈希。修复先将对应平台的 `patch-stage` 和 `engine` 克隆到独立目录，在副本应用修改并使用引擎副本，再按该平台的 `README.md` 导出 internal 累积补丁。两端精确命令见测试环境发布说明中「固定送审基线的测试流程」。使用全量测试包复现、叠加补丁后复测，再按任务范围决定分发。遇到不兼容的原生或引擎变更，重新出测试整包并分配新的独立基线。
