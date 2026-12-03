@@ -506,9 +506,12 @@ static func _skill_arrow_rain(caster: Dictionary, opponents: Array, d: Dictionar
 	var targets := _nearest_n(caster, opponents, int(d.get("targets", 5)))
 	caster.vfx_skill_target_uid = ""
 	_mark_vfx_targets(caster, targets)
+	# 12.02 用户定：箭雨改物理伤害（吃防御，不吃魔抗）。
+	DamageService.set_skill_physical(true)
 	for o in targets:
 		# 11.16 用户定 70%（以前写死 0.85），改读数据。
 		DamageService.apply_damage(o, maxi(1, int(round(float(caster.atk) * float(d.get("damage_atk_pct", 0.70))))), false)
+	DamageService.set_skill_physical(false)
 
 
 static func _skill_steel_order(caster: Dictionary, allies: Array, d: Dictionary) -> void:
@@ -542,8 +545,19 @@ static func _skill_gold_charge(caster: Dictionary, opponents: Array, d: Dictiona
 	if target.is_empty(): return
 	_mark_vfx_target(caster, target)
 	caster.pos = target.pos + Vector2(-24, 0) if str(caster.team) == "player" else target.pos + Vector2(24, 0)
-	DamageService.apply_damage(target, int(d.get("skill_damage", 240)), true)
+	DamageService.apply_damage(target, gold_charge_damage(caster, target, d), true)
 	StatusEffectService.add_status(target, "stun", float(d.get("stun_sec", 1.2)), {})
+
+
+# 12.02 用户定：数据里的 bonus_vs_higher_hp 以前没有任何代码读，现在生效 ——
+# 冲锋命中时，目标**当前**生命高于自己当前生命，这一下真实伤害 ×(1 + bonus)。
+# 判定口径与审判剑士的 balance_judge 相同（BattleSimulator._perform_attack）。
+static func gold_charge_damage(caster: Dictionary, target: Dictionary, d: Dictionary) -> int:
+	var damage := int(d.get("skill_damage", 240))
+	var bonus := float(d.get("bonus_vs_higher_hp", 0.0))
+	if bonus > 0.0 and int(target.get("hp", 0)) > int(caster.get("hp", 0)):
+		damage = int(round(float(damage) * (1.0 + bonus)))
+	return damage
 
 
 static func _skill_king_aura(caster: Dictionary, allies: Array, d: Dictionary) -> void:
