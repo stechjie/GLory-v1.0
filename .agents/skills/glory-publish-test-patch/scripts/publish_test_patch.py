@@ -20,6 +20,7 @@ ROOT = Path("/Volumes/repository/github/GLory")
 TOOLS = ROOT / "GLory-v1.0/tools/workspace"
 sys.path.insert(0, str(TOOLS))
 from glory_patch import immutable, inventory
+from patch_environment import verify_overlay
 from glory_patch_nightly import api, token_from_keychain
 
 CHANNEL = "internal"
@@ -92,6 +93,14 @@ def targets(args):
         if "base_inventory_sha256" in report:
             expected = hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()
             require(expected == report["base_inventory_sha256"], f"{platform} baseline inventory mismatch")
+        # Re-execute the compiled overlay probe on the exact bytes about to be
+        # uploaded. A stale or manually written evidence file cannot bypass it.
+        require(bool(base.get("engine")), f"{platform} verified baseline engine missing")
+        evidence = verify_overlay(base["engine"], base["base_zip"], patch)
+        require(evidence["environment"] == "test" and evidence["platform"] == platform
+                and evidence["base_id"] == base["base_id"] and evidence["patch_sha256"] == digest
+                and evidence["base_sha256"] == base["base_sha256"], "Environment evidence mismatch")
+        save(patch.parent / "environment-verified.json", evidence)
         result[platform] = {"platform": platform, "base_id": base["base_id"],
                             "sha256": digest, "size": size,
                             "url": f"{HOST}/patches/{digest}/{platform}.zip",

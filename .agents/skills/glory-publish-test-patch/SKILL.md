@@ -7,6 +7,12 @@ description: 更新glory测试patch。用户说「更新glory测试patch」「�
 
 这是测试补丁的单一入口。保留原调用名 `$glory-publish-test-patch`，显示名「更新glory测试patch」。除非用户明确要求只检查、只构建或只发布某项，按下列顺序执行完整流程；已完成且证据仍有效的阶段直接续用。只发生服务器变化则只部署服务器；客户端无变化不重复发补丁。原生不兼容才改走新整包。不要将测试 patch 发到正式渠道。
 
+## 强制环境隔离门禁（2026-12-03 Seq 7 事故）
+
+Seq 7 虽发布到 internal，但自定义导出漏掉 configure_server_environment，实际 AccountConfig/NetworkConfig/NetTLSCert 指向正式服，导致测试账号不可见。测试库仍在；Seq 8 修复。**internal、boot.json、测试域名发布 API 均不能证明游戏运行时是测试环境。**
+
+每次在隔离 stage 应用主干和资源后，导入前调用 tools/workspace/patch_environment.py 的 configure_stage（export_patch.py 已自动调用），依据不可变基包 boot 和 channel 核对测试环境，恢复经校验的同基线测试 DTLS 证书，不修改仓库默认配置。自定义导出或缓存续跑同样不得跳过。每个平台用匹配 Godot 加载真实 base.zip + 最终累计 patch ZIP，执行实际编译的 AccountConfig.backend_url()、NetworkConfig.server_host()、NetTLSCert.PEM 哈希、端口及协议。要求 https://test-api.gogoglory.com、test-battle.gogoglory.com:8080、测试证书固定 pin（代码与测试服务器实时核对）。协议须与实际测试战斗服一致。探针为无 autoload、无账号请求的独立工程，严禁访问正式账号或自动注册。证据绑定 base/patch SHA256，publish_test_patch.py 每次重新运行此探针，任一失败不得上传、激活、回滚至 Seq 7 或绕过门禁。旧 nightly 不得发布；仅走本 Skill 动态基线和守卫。正式渠道仅只读检查。发布后核对测试数据库项目、真实更新接口、CDN 字节及实际真机登录；不能把账号丢失误判为数据库删除。
+
 ## 0. 本机、权限与硬边界
 
 - Mac 本机工作区 `/Volumes/repository/github/GLory`，Git 根 `GLory-v1.0`；先读两层 AGENTS.md。优先本地 Codex 的「在此电脑上」或已授权 DeskLink Mac。脚本、缓存、签名包和凭据在该 Mac，不在云容器。

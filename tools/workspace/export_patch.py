@@ -18,6 +18,7 @@ import zipfile
 
 from glory_patch import build, NATIVE_SUFFIXES
 from prepare_patch_base import from_config
+from patch_environment import configure_stage, verify_overlay
 
 
 def retain_excluded_base_files(base, archive, removed):
@@ -155,6 +156,7 @@ def export(stage: Path, engine: Path, preset: str, platform: str, config: Path,
             comparison['preset_policy_sha256'] = preset_policy_digest(stage, record.get('slim_generated_exclusions', ()))
         if any(recorded.get(k) != v for k, v in comparison.items()) or record.get("sha256") != digest(base):
             raise ValueError("Engine, native libraries, preset or original base changed; create a new base build")
+    server_target = configure_stage(stage, boot, base)
     output.mkdir(parents=True)
     def verify_import(text):
         from glory_build import verify_model_materials, verify_import_diagnostics
@@ -193,9 +195,15 @@ def export(stage: Path, engine: Path, preset: str, platform: str, config: Path,
         run(engine, stage, ["--export-debug" if debug else "--export-release", preset, output / executable], output / "application.log")
     if base:
         result = build(base, archive, output / f"{platform}.zip", platform=platform, base_id=boot["base_id"])
+        if server_target:
+            evidence = verify_overlay(engine, base, output / f"{platform}.zip")
+            (output / "environment-verified.json").write_text(json.dumps(evidence, indent=2) + "\n")
         result['slim_report'] = str(output / 'slim-resources.json')
         result['slim_compatibility_report'] = str(output / 'slim-patch-compatibility.json')
         return result
+    if server_target:
+        evidence = verify_overlay(engine, archive)
+        (output / "environment-verified.json").write_text(json.dumps(evidence, indent=2) + "\n")
     return identity
 
 

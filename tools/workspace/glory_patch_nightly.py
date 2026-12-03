@@ -72,7 +72,7 @@ def publish_release(release_id: str, token: str) -> dict:
     path = f"/admin/api/patches/automation/{release_id}"
     status = api("GET", path, token)
     if not status["active"]:
-        api("POST", path + "/publish", token, {"expected_revision": status["revision"]})
+        raise RuntimeError("Do not activate a historical draft through nightly; use the guarded test-patch Skill")
     confirmed = api("GET", path, token)
     if not confirmed["active"] or confirmed["release"]["status"] != "published":
         raise RuntimeError("Server did not confirm internal patch publication")
@@ -221,31 +221,7 @@ def run(args) -> int:
             write(state_path, state)
             print(f"[patch-nightly] Build complete: {state_path}")
             return 0
-        title = f"自动资源补丁 {dt.datetime.now().strftime('%Y-%m-%d')} · {signature[:12]}"
-        token = token_from_keychain()
-        created = api("POST", "/admin/api/patches/automation/drafts", token,
-                      {"channel": CHANNEL, "title": title, "platforms": ["android", "ios"]})
-        release_id = created["release_id"]
-        state["release_id"] = release_id
-        write(state_path, state)
-        for platform in ("android", "ios"):
-            patch_path = Path(state["patches"][platform]["zip"])
-            query = urllib.parse.urlencode({"base_id": base_id})
-            result = api("PUT", f"/admin/api/patches/automation/{release_id}/artifacts/{platform}?{query}",
-                         token, content=patch_path.read_bytes())
-            if result.get("status") != "complete":
-                raise RuntimeError(f"Server did not confirm {platform} upload")
-            state["patches"][platform]["uploaded"] = True
-            write(state_path, state)
-        if args.publish:
-            state["publication"] = publish_release(release_id, token)
-        state.update(status="complete", title=title,
-                     message="Both artifacts verified; internal release published" if args.publish else "Both artifacts verified; draft is ready for operator review")
-        write(state_path, state)
-        write(latest_path, {"status": "complete", "source_signature": signature,
-                            "state": str(state_path), "release_id": release_id})
-        print(f"[patch-nightly] {'Published' if args.publish else 'Draft ready'}: {title} ({release_id})")
-        return 0
+        raise RuntimeError("Legacy nightly upload disabled; use glory-publish-test-patch with dynamic bases and compiled environment gates")
 
 
 def main() -> int:
