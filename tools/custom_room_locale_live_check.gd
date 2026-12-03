@@ -265,7 +265,8 @@ func _check_spectator(locale: String, stage: String) -> void:
 	_expect(title.text == (("Spectators %d/10" if en else "观战席 %d/10") % _spectator_count),
 		stage + "_spectators", title.text)
 	_expect(empty.text == ("No spectators" if en else "暂无观战者"), stage + "_spectator_empty", empty.text)
-	_expect(toggle.text == ("Close spectating" if en else "关闭观战"), stage + "_spectator_toggle", toggle.text)
+	_expect(toggle.text == ("Close" if en else "关闭观战"), stage + "_spectator_toggle", toggle.text)
+	_expect(toggle.accessibility_name == ("Close spectating" if en else "关闭观战"), stage + "_spectator_toggle_accessibility", toggle.accessibility_name)
 	if _spectator_count > 0:
 		_expect(_texts(panel).has("Guest (Me)" if en else "游客（我）"), stage + "_spectator_self", str(_texts(panel)))
 
