@@ -31,6 +31,12 @@ extends PanelContainer
 # 给了就在「发送」左边多一颗「按住说话」。回调的返回值与 on_submit 同一个约定：
 # 空串 = 已发出（输入条收起），否则是给玩家看的原因（输入条留着）。
 # 不给就完全和以前一样 —— 没有语音的界面（例如将来只读的那种）不用改。
+#
+# 可选的聊天表情（2026-11-30，房间大厅与摆放界面）：
+#   {"on_sticker": Callable(sticker_id: int) -> String, "sticker_first": bool}
+# 给了就在「发送」左边多一颗「表情」，点开在输入框下面铺一排表情（同快捷短语那块的做法：
+# 展开时收起键盘）。点一个就发：回调返回空串 = 已发出（输入条收起），否则是原因（输入条留着）。
+# sticker_first = 一打开就展开表情、不弹键盘（摆放界面聊天面板上那颗「表情」用）。
 
 const Tokens := preload("res://ui/theme/GloryTokens.gd")
 const Theming := preload("res://ui/theme/GloryTheme.gd")
@@ -40,6 +46,7 @@ const ChatText := preload("res://scripts/multiplayer/ChatText.gd")
 const ChatPhrases := preload("res://scripts/multiplayer/ChatPhrases.gd")
 const ACTION_BUTTON := preload("res://ui/components/GloryActionButton.tscn")
 const VoiceRecordButton := preload("res://ui/components/VoiceRecordButton.gd")
+const StickerPicker := preload("res://ui/components/StickerPicker.gd")
 
 # 固定 id：连点「打字」只会有一个输入条（ModalStack 拒绝重复 id，并收掉多出来的那个）。
 const MODAL_ID := "chat_text_input"
@@ -55,6 +62,9 @@ var _scope_text: Callable = Callable()
 var _on_scope_pressed: Callable = Callable()
 var _on_voice: Callable = Callable()
 var _on_phrase: Callable = Callable()
+var _on_sticker: Callable = Callable()
+var _sticker_first := false
+var _sticker_box: Control = null
 var _voice_scope := ""
 var _transparent_frame := false
 var _input: LineEdit
@@ -73,6 +83,8 @@ func present(owner: Object, on_submit: Callable, options: Dictionary = {}) -> vo
 	_on_scope_pressed = options.get("on_scope_pressed", Callable())
 	_on_voice = options.get("on_voice", Callable())
 	_on_phrase = options.get("on_phrase", Callable())
+	_on_sticker = options.get("on_sticker", Callable())
+	_sticker_first = bool(options.get("sticker_first", false)) and _on_sticker.is_valid()
 	_voice_scope = str(options.get("voice_scope", VoiceClipService.SCOPE_MATCH))
 	_transparent_frame = bool(options.get("transparent_frame", false))
 	ModalStack.push(self, {
@@ -157,6 +169,12 @@ func _ready() -> void:
 		_voice_button.failed.connect(_show_error)
 		row.add_child(_voice_button)
 
+	if _on_sticker.is_valid():
+		var sticker_button := _button(_text("表情", "Stickers"), _toggle_stickers)
+		sticker_button.name = "ChatStickers"
+		sticker_button.theme_type_variation = Theming.VARIATION_GHOST
+		row.add_child(sticker_button)
+
 	var send := _button(_text("发送", "Send"), _submit)
 	send.theme_type_variation = Theming.VARIATION_PRIMARY
 	row.add_child(send)
@@ -176,11 +194,17 @@ func _ready() -> void:
 	col.add_child(_error)
 	if _on_phrase.is_valid():
 		_build_quick_phrases(col)
+	if _on_sticker.is_valid():
+		_build_stickers(col)
 
 	if _ios_scroll != null:
 		_input.focus_entered.connect(_queue_ios_layout)
 		_input.focus_exited.connect(_queue_ios_layout)
 		_queue_ios_layout()
+	if _sticker_first:
+		# 直接挑表情：不弹键盘（键盘一弹就把下半屏盖住，表情格子正好在那）。
+		_sticker_box.show()
+		return
 	# 拿到焦点才会弹出系统键盘。延一帧：ModalStack 可能把挂树推迟到了本帧末。
 	_input.grab_focus.call_deferred()
 
@@ -229,6 +253,8 @@ func _toggle_quick_phrases() -> void:
 	_phrase_grid.visible = not _phrase_grid.visible
 	if _phrase_grid.visible:
 		_input.release_focus()
+		if _sticker_box != null:
+			_sticker_box.hide()
 	else:
 		_input.grab_focus()
 
@@ -236,6 +262,62 @@ func _toggle_quick_phrases() -> void:
 func _send_quick_phrase(phrase_id: int) -> void:
 	_on_phrase.call(phrase_id)
 	_close()
+
+
+# 表情格子（2026-11-30）。同快捷短语那块：默认收着，点「表情」才铺开，铺开时收起键盘。
+# 「能用哪些」打开时拉一次（ChatService.refresh_stickers），到了就重画格子。
+func _build_stickers(parent: Control) -> void:
+	var box := CenterContainer.new()
+	box.name = "ChatStickerBox"
+	box.hide()
+	parent.add_child(box)
+	_sticker_box = box
+	_rebuild_stickers()
+	ChatService.stickers_changed.connect(_rebuild_stickers)
+	ChatService.refresh_stickers(true)
+
+
+func _rebuild_stickers() -> void:
+	if _sticker_box == null or not is_instance_valid(_sticker_box):
+		return
+	for child in _sticker_box.get_children():
+		_sticker_box.remove_child(child)
+		child.queue_free()
+	var columns := maxi(1, int((minf(BAR_WIDTH, get_viewport_rect().size.x) - 80.0)
+		/ (StickerPicker.CELL + Tokens.GAP_S)))
+	_sticker_box.add_child(StickerPicker.build_grid(ChatService.usable_stickers, _send_sticker,
+		func(_sticker_id: int) -> void:
+			_show_error(_text("还没有解锁这个表情（活动、邮件里能拿到）。",
+				"Locked — unlock it from events or the mailbox.")),
+		columns))
+
+
+func _toggle_stickers() -> void:
+	if _sticker_box == null:
+		return
+	_sticker_box.visible = not _sticker_box.visible
+	if _sticker_box.visible:
+		_input.release_focus()
+		if _phrase_grid != null:
+			_phrase_grid.hide()
+	else:
+		_input.grab_focus()
+	_queue_ios_layout()
+
+
+func _send_sticker(sticker_id: int) -> void:
+	if not _on_sticker.is_valid():
+		return
+	var reason := str(_on_sticker.call(sticker_id))
+	if reason.is_empty():
+		_close()
+		return
+	_show_error(reason)
+
+
+func _exit_tree() -> void:
+	if ChatService.stickers_changed.is_connected(_rebuild_stickers):
+		ChatService.stickers_changed.disconnect(_rebuild_stickers)
 
 
 func _submit() -> void:

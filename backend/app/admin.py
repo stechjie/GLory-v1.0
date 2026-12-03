@@ -34,7 +34,7 @@ import asyncpg
 import httpx
 
 from app import (analytics, announcements, bans, db, iap, iap_google, iap_steam, mail, ranked, realtime,
-                 redeem, sanctions, service_control, shop, steam, world_chat)
+                 redeem, sanctions, season_pass, service_control, shop, steam, world_chat)
 from app.admin_auth import Admin
 from app.config import get_settings
 
@@ -192,6 +192,20 @@ async def player_detail(player_id: uuid.UUID) -> dict:
             "select c.claimed_at, r.code, r.campaign, c.mail_id"
             " from redeem_claims c join redeem_codes r on r.code_id = c.code_id"
             " where c.player_id = $1 order by c.claimed_at desc limit 50", player_id)
+        # 049 没跑时空着。客服问「我的 VIP 哪去了 / 怎么没补发」看这里。
+        passes = await _optional(conn,
+            "select p.season, p.xp, p.tier, p.tier_source, p.tier_ref, p.tier_at, p.overflow_claimed, p.levels_bought,"
+            "       (select count(*) from season_pass_claims c"
+            "         where c.player_id = p.player_id and c.season = p.season) as claims,"
+            "       (select count(*) from season_pass_claims c"
+            "         where c.player_id = p.player_id and c.season = p.season and c.auto) as auto_claims"
+            " from player_season_pass p where p.player_id = $1 order by p.season desc", player_id)
+        # 050 没跑时空着。客服问「我的任务怎么没完成 / 经验没加」看这里（最近 60 条）。
+        pass_tasks = await _optional(conn,
+            "select season, period, period_key, slot, spec->>'zh' as text, progress, target, xp,"
+            "       completed_at, rerolls"
+            " from player_season_tasks where player_id = $1"
+            " order by season desc, period_key desc, period, slot limit 60", player_id)
     ranked_out = None
     if ranked_row is not None:
         ranked_out = {**_row(ranked_row), "tier": ranked.tier_of(int(ranked_row["score"]))}
@@ -221,6 +235,8 @@ async def player_detail(player_id: uuid.UUID) -> dict:
         "invited_by": _row(invited_by[0]) if invited_by else None,
         "invites": _row(invites_out[0]) if invites_out else None,
         "redeemed": [_row(r) for r in redeemed],
+        "season_pass": [_row(r) for r in passes],
+        "season_tasks": [_row(r) for r in pass_tasks],
     }
 
 
@@ -920,6 +936,35 @@ async def request_grant(admin: Admin, kind: str, player_id: uuid.UUID, amount: i
                                          summary, reason, request_key)
 
 
+SEASON_PASS_TIERS = {1: "VIP", 2: "豪华"}
+
+
+async def request_season_pass(admin: Admin, player_id: uuid.UUID, tier: int, reason: str,
+                              request_key: uuid.UUID) -> dict:
+    """申请给这个人开通**当前赛季**的通行证 VIP / 豪华（docs/赛季通行证设计.md 第七节）。
+
+    赛季号在申请时就记下：批准时如果已经换季，这条执行失败，不会把上一季的申请发成这一季的 VIP。
+    """
+    if tier not in SEASON_PASS_TIERS:
+        raise AdminRejected("只能开通 VIP（1）或豪华（2）")
+    reason = _require_text(reason, "原因", 200)
+    async with db.pool().acquire() as conn:
+        async with conn.transaction():
+            code = await _live_friend_code(conn, player_id)
+            try:
+                season = await season_pass.current_season(conn)
+                cfg = season_pass.season_config(int(season["season"])) if season else None
+            except season_pass.PassUnavailable as exc:
+                raise AdminRejected("通行证配置有问题：%s" % exc) from None
+            if season is None or cfg is None:
+                raise AdminRejected("现在没有开放中的通行证赛季（ranked_seasons 没有当前赛季，"
+                                    "或 data/season_pass.json 没配这一季）")
+            number = int(season["season"])
+            summary = "给 %s 开通第 %d 赛季通行证%s" % (code, number, SEASON_PASS_TIERS[tier])
+            return await _insert_request(conn, admin, "season_pass", player_id,
+                                         {"season": number, "tier": tier}, summary, reason, request_key)
+
+
 async def list_requests(pending_only: bool) -> list[dict]:
     async with db.pool().acquire() as conn:
         if pending_only:
@@ -941,6 +986,14 @@ async def _execute(conn: asyncpg.Connection, row: asyncpg.Record, actor: str) ->
         return {"mail_id": await _send_mail_now(conn, row["player_id"], payload, actor, note)}
     if kind == "redeem_code":
         return await _create_redeem_now(conn, payload, actor, note)
+    if kind == "season_pass":
+        try:
+            return await season_pass.set_tier(conn, row["player_id"], int(payload["tier"]), "gm",
+                                              "admin#%d" % row["request_id"], season=int(payload["season"]))
+        except season_pass.PassRejected as exc:
+            raise AdminRejected(exc.message) from None
+        except season_pass.PassUnavailable as exc:
+            raise AdminRejected("通行证配置有问题：%s" % exc) from None
     raise AdminRejected("不认识的申请类型：%s" % kind)
 
 

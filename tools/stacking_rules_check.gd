@@ -156,14 +156,14 @@ func _check_opening_pool() -> void:
 	var d := {"id": "probe", "name": "probe", "hp": 1000, "atk": 100, "def": 20, "attack_speed": 1.0, "range": 1, "move_speed": 1.0}
 	var f: Dictionary = BattleSimShared._fighter_from_def(d, 0, "player", 0, 1)
 	BattleSimShared._apply_defense_set_bonus(f)
-	h.expect(int(f.max_hp) == 1300 and int(f.hp) == 1300 and int(f.defense) == 26
-		and is_equal_approx(float(f.dodge), 0.15), "open_defense_set", "防御套：生命 / 防御 +30%、闪避 15%")
+	h.expect(int(f.max_hp) == 1300 and int(f.hp) == 1300 and int(f.defense) == 50
+		and is_equal_approx(float(f.dodge), 0.15), "open_defense_set", "防御套：生命 +30%、防御 +30、闪避 15%")
 	f.defense = int(f.defense) + 10
 	BattleSimShared._add_open_pct(f, "atk", 0.25)
 	f["open_money_pct"] = 1.0
 	BattleSimShared._add_open_pct(f, "max_hp", 1.0)
 	BattleSimShared._add_open_pct(f, "atk", 1.0)
-	h.expect(int(f.atk) == 225 and int(f.max_hp) == 2300 and int(f.defense) == 36, "open_additive",
+	h.expect(int(f.atk) == 225 and int(f.max_hp) == 2300 and int(f.defense) == 60, "open_additive",
 		"血契 25% + 金钱 100% 应相加为攻击 ×2.25、生命 ×2.3，铁壁 +10 保留（实为 atk=%d hp=%d def=%d）" % [int(f.atk), int(f.max_hp), int(f.defense)])
 	h.expect(is_equal_approx(float(f.money_set_multiplier), 2.25 / 1.25)
 		and is_equal_approx(float(f.money_set_hp_multiplier), 2.3 / 1.3), "open_money_divisor",

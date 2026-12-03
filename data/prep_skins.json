@@ -5,9 +5,11 @@
 
 	"_order": "按这里的顺序显示。默认皮肤放第一个，永远免费（不许进 data/shop.json）。",
 
-	"_options": "每张皮肤可以另写：firefly_color = [r, g, b] 满场光点的颜色（默认金色萤火虫）；river_glow = false 关掉下河面的流动波光；ambient = \"petal\" 把满场光点换成往下飘的樱花瓣，\"wisp\" 换成草地上几团游走的荧光；refresh_fx = \"petal\" / \"frost\" / \"wisp\" 把商店刷新的烧卷轴换成花瓣吹散 / 冻住崩碎 / 化成荧光飞散（默认 \"fire\" 烧掉）。sparkle_color = [r, g, b] 河面星光和石台四周光点的颜色（默认青蓝）。river_drop = 0~0.25 把河面整体往下游挪（占棋盘纵深的比例），画得比默认高的河面用它对齐水线。river_glow_style = \"pulse\" 流动波光不滑图，改成明暗波顺着水面的网纹走（河面自己画了发光网纹的皮肤用，默认 \"slide\"）。brightness = 0.5~1 把底图、河面、待命区石台整体压暗到几成（默认 1 不动；太白的皮肤用，棋子和按钮不受影响）。取值表在 PrepSkin.gd 的 AMBIENT_KINDS / REFRESH_FX_KINDS。",
+	"_options": "每张皮肤可以另写：firefly_color = [r, g, b] 满场光点的颜色（默认金色萤火虫）；river_glow = false 关掉下河面的流动波光；ambient = \"petal\" 把满场光点换成往下飘的樱花瓣，\"wisp\" 换成草地上几团游走的荧光；refresh_fx = \"petal\" / \"frost\" / \"wisp\" / \"bubble\" 把商店刷新的烧卷轴换成花瓣吹散 / 冻住崩碎 / 化成荧光飞散 / 化成泡泡浮散（默认 \"fire\" 烧掉；战斗里清路扫光、刷新键中间的图案也跟着换）。sparkle_color = [r, g, b] 河面星光和石台四周光点的颜色（默认青蓝）。river_drop = 0~0.25 把河面整体往下游挪（占棋盘纵深的比例），画得比默认高的河面用它对齐水线。river_glow_style = \"pulse\" 流动波光不滑图，改成明暗波顺着水面的网纹走（河面自己画了发光网纹的皮肤用，默认 \"slide\"）。brightness = 0.5~1 把底图、河面、待命区石台整体压暗到几成（默认 1 不动；太白的皮肤用，棋子和按钮不受影响）。取值表在 PrepSkin.gd 的 AMBIENT_KINDS / REFRESH_FX_KINDS。",
 
 	"_sale": "要卖就在 data/shop.json 加一个 kind=prep_skin、grants=这里 id 的商品。不在 shop.json 里的皮肤一律免费。",
+
+	"_coral_note": "珊瑚（prep_skin_coral，2026-12-01 加；12-03 换成美术正式图：沉船、遗迹拱门、贝壳珍珠。当天改名「浅海」，用户又改回「珊瑚」）是第 1 季通行证免费轨 Lv50 的奖励。id 一直没改：通行证、商城目录、归属表都按 id 认，改名只改这里和 shop.json 的 name。旧的临时图备份在 prechange_backups/20261203_coral_to_shallow/。满场光点没有气泡，先用淡青色萤火虫代替；商店刷新 12-03 起是 bubble（化成泡泡，之前借用 wisp）。",
 
 	"skins": [
 		{
@@ -41,6 +43,15 @@
 			"name_en": "Night Wisp",
 			"ambient": "wisp",
 			"refresh_fx": "wisp",
+			"river_drop": 0.067,
+			"river_glow_style": "pulse"
+		},
+		{
+			"id": "prep_skin_coral",
+			"name": "珊瑚",
+			"name_en": "Coral",
+			"firefly_color": [0.72, 0.95, 1.0],
+			"refresh_fx": "bubble",
 			"river_drop": 0.067,
 			"river_glow_style": "pulse"
 		}

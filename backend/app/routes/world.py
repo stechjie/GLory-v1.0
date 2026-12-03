@@ -16,10 +16,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app import chat, text_guard, voice_clips, world_chat
+from app import chat, stickers, text_guard, voice_clips, world_chat
 from app.jwt_verify import Claims
 from app.rate_limit import RateLimited, SlidingWindowLimiter
-from app.routes.chat import _me
+from app.routes.chat import _me, validated_sticker
 from app.routes.me import current_claims
 
 router = APIRouter(prefix="/v1", tags=["world"])
@@ -58,6 +58,8 @@ class WorldPage(BaseModel):
 # 语音消息（2026-10-11）。名字与私聊共用一个常量：两边叫法不一致的话，
 # 客户端得按渠道记两套，而那种不一致只会在某一个渠道上静默渲染不出来。
 VOICE_KIND = chat.VOICE_KIND
+# 聊天表情（2026-11-30）。同语音：与私聊共用一个常量，也共用同一道归属判据（routes/chat.validated_sticker）。
+STICKER_KIND = chat.STICKER_KIND
 
 
 class WorldSendBody(BaseModel):
@@ -67,7 +69,7 @@ class WorldSendBody(BaseModel):
     # 客户端给每条消息生成的 uuid。网络重试同一条时靠它去重（同私聊）。
     client_msg_id: uuid.UUID
     kind: str = "text"
-    # 只有 voice 用（{"clip_id": <uuid 文本>}）。其余 kind 一律忽略。
+    # voice 用 {"clip_id": <uuid 文本>}，sticker 用 {"sticker_id": <int>}。text 一律忽略。
     payload: dict | None = None
 
 
@@ -138,7 +140,7 @@ async def send_world_message(
         raise HTTPException(status_code=403, detail="暂时还不能在世界频道发言",
                             headers={"X-Glory-Reason": "not_allowed"})
     kind = body.kind or "text"
-    if kind not in ("text", VOICE_KIND):
+    if kind not in ("text", VOICE_KIND, STICKER_KIND):
         raise HTTPException(status_code=400, detail="不支持的消息类型",
                             headers={"X-Glory-Reason": "world_kind_invalid"})
     payload: dict | None = None
@@ -146,6 +148,12 @@ async def send_world_message(
         payload = await _validated_voice_payload(me.player_id, body)
         # 语音的 body 由服务端写，不采用客户端传的那段（同私聊，见 chat.VOICE_KIND）。
         text = voice_clips.body_text(float(payload["seconds"]))
+    elif kind == STICKER_KIND:
+        # 表情和文字、语音共用同一条 8 秒 CD（下面那道）：对服务器来说是同一张嘴，
+        # 分开算的话交替发就能把刷屏速度翻倍。body 由服务端写（见 chat.STICKER_KIND）。
+        sticker = await validated_sticker(me.player_id, body.payload)
+        payload = stickers.validated_payload(sticker)
+        text = stickers.body_text(sticker)
     else:
         # 文字先判、CD 后判：一条被拦下来的话（留了电话号码）改一改马上能重发，不用干等 8 秒。
         try:

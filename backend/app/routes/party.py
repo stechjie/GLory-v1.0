@@ -9,8 +9,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app import (chat, db, friends, loadout, matchmaking, party, party_voice, players, profile, ranked,
-                 realtime, sanctions, service_control, shop, text_guard)
+from app import (chat, db, friends, loadout, matchmaking, party, party_voice, players, presence, profile,
+                 ranked, realtime, sanctions, service_control, shop, text_guard)
 from app.config import get_settings
 from app.jwt_verify import Claims
 from app.rate_limit import RateLimited, SlidingWindowLimiter
@@ -199,7 +199,9 @@ async def invite(body: InviteBody,
     if relation != "friends":
         raise HTTPException(status_code=403, detail="只能邀请自己的好友")
     target = await profile.get_by_friend_code(code)
-    if target is None or not realtime.hub().is_online(target.player_id):
+    # 2026-11-29：关了「在线显示」的好友对外就是离线，不能被邀请组队。
+    # 提示必须和真离线一字不差，否则一试就知道他其实在线（见 presence.appears_online）。
+    if target is None or not await presence.appears_online(target.player_id):
         raise HTTPException(status_code=409, detail="好友当前不在线")
     try:
         room = party.current().invite(me.player_id, target.player_id)

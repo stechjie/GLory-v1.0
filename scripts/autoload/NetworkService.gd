@@ -749,6 +749,7 @@ func _ready() -> void:
 	team_chat_received.connect(_log_team_phrase)
 	team_chat_text_received.connect(_log_team_text)
 	team_chat_voice_received.connect(_log_team_voice)
+	team_chat_sticker_received.connect(_log_team_sticker)
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
@@ -2533,7 +2534,7 @@ func _valid_timeout_buy(room: Dictionary, slot: int, action: String, payload: Di
 
 # 倒计时自动上阵之后的那一笔合成（11-25，猴子）。
 #
-# 出战宠物是猴子时，超时自动买的那一枚会带一张同名一星复制品（EconomyLedger._pet_first_buy_copy），
+# 出战宠物是猴子、这一回合又掷中时，超时自动买的那一枚会带一张同名一星复制品（EconomyLedger._pet_first_buy_copy），
 # 客户端当场把两枚合成二星并报 merge。这时房间已经进了战斗阶段，普通 merge 会被 bad_phase 拒掉，
 # 账本就停在两枚一星、和客户端交上来的二星对不上。只放行「这个座位本回合做过超时自动购买、
 # 还没交棋盘」时的 merge；合成本身照常由 EconomyLedger._merge 校验（uid、同名同星、份数）。
@@ -2690,6 +2691,9 @@ func _build_room_state(room: Dictionary, slot: int) -> Dictionary:
 		"team_clearance_sale": _room_team_has_clearance_sale(room, slot),
 		"treasure_offer": ((room.get("treasure_offer", {}) as Dictionary).get(slot, {}) as Dictionary).duplicate(true),
 		"altar_uses": int((room.get("altar_uses", {}) as Dictionary).get(slot, 0)),
+		# 猴子这一回合复制中没中（服务器掷，_room_pet_copy_ok_round）。值是「掷中的回合号」。
+		# 不放进下面的 economy：那一份受账本开关控制，而这个结果客户端每回合都要用。
+		"pet_copy_ok_round": _room_pet_copy_ok_round(room, slot),
 		"run_over": bool(room.get("run_over", false)),
 		# --- 经济账本（P1）---
 		# 影子期就下发：客户端可以拿它对账、也让重连的人立刻看到权威商店，
@@ -3445,6 +3449,107 @@ func _host_send_voice(slot: int, clip: Dictionary, team_only: bool) -> void:
 		team_chat_voice_received.emit(slot, clip, team_only)
 
 
+# --- 房间 / 局内聊天表情（2026-11-30，docs/聊天系统设计.md「表情」一节）---------------------
+#
+# 形状与上面的快捷短语一样：网络上只走 sticker_id 一个整数 + 范围开关，**座位号由服务端从 sender 反查**；
+# 服务端定序、按 chat_recipients 转发（包括发送者）；本地不回显。收到的人两处显示：
+#   ① 发送者的头像整块换成这个表情，停 StickerCatalog.display_seconds() 秒（seat_stickers_shown）；
+#   ② 聊天记录里留一条「[表情：开心]」（RoomChatLog，用户 2026-11-30 定）。
+#
+# 与短语不同的一处：🔴 **表情要解锁**。战斗服务器查不了归属表，只认座位上那张名片
+# （_room_store_seat_card 存进 seat_stickers）。客户端把没解锁的灰掉只是好看 ——
+# 改过的客户端照样能发任意 id，这一道必须在 ③ 判。
+
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
+const SeatStickerDisplay := preload("res://scripts/multiplayer/SeatStickerDisplay.gd")
+
+signal team_chat_sticker_received(slot: int, sticker_id: int, team_only: bool)
+
+# 客户端自己的节流，同 TEXT_SEND_MIN_INTERVAL_SEC 的那套算法：服务端额度是 10 秒 3 条
+# （RateLimitService 的 chat_sticker）、超了**静默丢弃**，所以必须满足 间隔 × 额度 ≥ 窗口（4 × 3 ≥ 10）。
+const STICKER_SEND_MIN_INTERVAL_SEC := 4.0
+var _last_sticker_sent_at := -1000.0
+
+# 「谁的头像现在正顶着哪个表情」。界面（大厅席位、摆放界面左上角六个头像）每次重画都照它画，
+# 所以座位刷新、换皮、重建界面都冲不掉一个正在显示的表情（docs/聊天系统设计.md「表情」第 1 个坑）。
+var seat_stickers_shown := SeatStickerDisplay.new()
+
+
+# 返回空串表示已发出；否则是给玩家看的原因。
+func team_send_sticker(sticker_id: int, team_only: bool = false) -> String:
+	if not team_active or team_local_slot < 0:
+		return "联机对局中才能发送"
+	if not StickerCatalog.is_valid_id(sticker_id):
+		return "没有这个表情（可能需要更新游戏）"
+	var now := Time.get_ticks_msec() / 1000.0
+	var wait := STICKER_SEND_MIN_INTERVAL_SEC - (now - _last_sticker_sent_at)
+	if wait > 0.0:
+		return "发得太快了，%d 秒后再发" % ceili(wait)
+	_last_sticker_sent_at = now
+	if is_host:
+		# 本地房主模式（调试用，NetworkConfig.ALLOW_LOCAL_HOST_DEBUG）：自己就是权威，没有名片可查，
+		# 只判 id 合法。线上一律走专服那条路。
+		_host_send_sticker(team_local_slot, sticker_id, team_only)
+	else:
+		_rpc_team_chat_sticker_submit.rpc_id(1, sticker_id, team_only)
+	return ""
+
+
+# 这个座位能不能发这个表情：**只看座位上的名片**。纯函数，tools/chat_check 直接调。
+static func seat_may_send_sticker(room: Dictionary, slot: int, sticker_id: int) -> bool:
+	if not StickerCatalog.is_valid_id(sticker_id):
+		return false
+	var by_seat: Dictionary = room.get("seat_stickers", {})
+	var usable: Variant = by_seat.get(slot, [])
+	return typeof(usable) == TYPE_ARRAY and (usable as Array).has(sticker_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_team_chat_sticker_submit(sticker_id: int, team_only: bool) -> void:
+	if _dedicated_server:
+		var sender := multiplayer.get_remote_sender_id()
+		# 软限，不计 strike —— 理由同 chat_phrase：刷表情是烦人，不是攻击。
+		if not _rate_ok(sender, "chat_sticker", false):
+			return
+		var room := _room_for_peer(sender)
+		if room.is_empty():
+			return
+		var slot := int((room.get("peer_slot", {}) as Dictionary).get(sender, -1))
+		if slot < 0 or slot >= TEAM_SLOTS:
+			return
+		if not seat_may_send_sticker(room, slot, sticker_id):
+			# 没解锁（或者旧名片没带表情）：不转发。客户端已经灰掉了，走到这里多半是改过的包。
+			_net_log("sticker refused peer=%d slot=%d id=%d" % [sender, slot, sticker_id])
+			return
+		for peer_id in chat_recipients(room, slot, team_only) + spectator_chat_recipients(room, team_only):
+			if _peer_connected(peer_id):
+				_rpc_team_chat_sticker.rpc_id(peer_id, slot, sticker_id, team_only)
+		return
+	if not is_host:
+		return
+	var host_slot := int(_team_peer_slot.get(multiplayer.get_remote_sender_id(), -1))
+	if host_slot < 0 or host_slot >= TEAM_SLOTS or not StickerCatalog.is_valid_id(sticker_id):
+		return
+	_host_send_sticker(host_slot, sticker_id, team_only)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_team_chat_sticker(slot: int, sticker_id: int, team_only: bool) -> void:
+	# 收到的一样要校验：本地房主模式下这里就是唯一的那道门（同 _rpc_team_chat）。
+	if slot < 0 or slot >= TEAM_SLOTS:
+		return
+	if not StickerCatalog.is_valid_id(sticker_id):
+		return
+	team_chat_sticker_received.emit(slot, sticker_id, team_only)
+
+
+func _host_send_sticker(slot: int, sticker_id: int, team_only: bool) -> void:
+	for peer_id in _host_chat_peers(slot, team_only):
+		_rpc_team_chat_sticker.rpc_id(peer_id, slot, sticker_id, team_only)
+	if chat_reaches(slot, team_local_slot, team_only):
+		team_chat_sticker_received.emit(slot, sticker_id, team_only)
+
+
 # --- 观战（协议 44，规则见 SpectatorService.gd 顶部）---------------------------
 #
 # 线上的形状：
@@ -3846,16 +3951,23 @@ func _log_team_text(slot: int, text: String, team_only: bool) -> void:
 func _log_team_voice(slot: int, clip: Dictionary, team_only: bool) -> void:
 	_log_team_chat(slot, 0, "", team_only, clip)
 
+# 表情两处显示（用户 2026-11-30 定）：头像顶替几秒 + 聊天记录里留一条「[表情：开心]」。
+# 被「屏蔽留言」的人：记录照记（RoomChatLog 自己藏），头像上也不顶 —— 界面画的时候按同一份名单判。
+func _log_team_sticker(slot: int, sticker_id: int, team_only: bool) -> void:
+	seat_stickers_shown.show_sticker(slot, sticker_id, StickerCatalog.display_seconds())
+	_log_team_chat(slot, 0, "", team_only, {}, sticker_id)
+
 func _log_team_chat(slot: int, phrase_id: int, text: String, team_only: bool,
-		voice: Dictionary = {}) -> void:
+		voice: Dictionary = {}, sticker_id: int = 0) -> void:
 	# 观战者收到的选手聊天（服务器只转全体聊天）：没有座位、没有「己方」，按观战状态里的座位身份记。
 	if spectating:
 		room_chat_log.add(spectate_room_id, RoomChatLog.make_entry(slot, phrase_id, text, false, -1,
-			spectate_state.get("seat_profiles", {}), {}, _chat_log_round(), LocaleManager.get_locale() == "en", voice))
+			spectate_state.get("seat_profiles", {}), {}, _chat_log_round(), LocaleManager.get_locale() == "en", voice,
+			sticker_id))
 		return
 	room_chat_log.add(team_room_id, RoomChatLog.make_entry(slot, phrase_id, text, team_only,
 		team_local_slot, team_seat_profiles, AccountManager.profile, _chat_log_round(),
-		LocaleManager.get_locale() == "en", voice))
+		LocaleManager.get_locale() == "en", voice, sticker_id))
 
 # 10.11 bug 第 3/9 条：我是不是「正在一局对局里」。
 #
@@ -5983,6 +6095,7 @@ func reset() -> void:
 	team_carrot_harvest_round = -1
 	# 离开房间 / 对局结束：这一间的聊天记录跟着作废（中途重连不走 reset()，记录留着）。
 	room_chat_log.clear()
+	seat_stickers_shown.clear()
 	reset_peer_only()
 	_public_resume_pending = false
 	state = SessionState.OFFLINE
@@ -7072,6 +7185,10 @@ func _rpc_room_state(envelope: Dictionary) -> void:
 	team_carrot_harvest_round = int(payload.get("carrot_harvest_round", -1))
 	_apply_carrot_state((payload.get("economy", {}) as Dictionary))
 	_apply_server_shop((payload.get("economy", {}) as Dictionary))
+	# 猴子：这一回合复制中没中由服务器掷好发下来（_room_pet_copy_ok_round），客户端买第一个棋子时
+	# 直接用（PrepBoardController._pet_copy_roll_ok），自己不掷。值是「掷中的回合号」，只增不减：
+	# 迟到的旧包盖不掉这一回合已经收到的结果，新对局开始时 GameState.reset_run() 清回 -1。
+	GameState.pet_copy_ok_round = maxi(GameState.pet_copy_ok_round, int(payload.get("pet_copy_ok_round", -1)))
 
 	team_active = true
 	GameState.FINAL_ROUND = int(payload.get("final_round", 21))
@@ -7414,6 +7531,9 @@ func _room_store_seat_card(room: Dictionary, slot: int, card: Dictionary) -> voi
 	var pids: Dictionary = room.get("seat_pid", {})
 	pids.erase(slot)
 	room["seat_pid"] = pids
+	var seat_stickers: Dictionary = room.get("seat_stickers", {})
+	seat_stickers.erase(slot)
+	room["seat_stickers"] = seat_stickers
 	# 进程内门禁直接调 _assign_peer_to_room、不带名片：座位照常建，只是没有这三样
 	# （宠物空、种族回落默认、名字按座位号显示）。线上入座请求一定带着验过的名片。
 	if card.is_empty():
@@ -7435,6 +7555,12 @@ func _room_store_seat_card(room: Dictionary, slot: int, card: Dictionary) -> voi
 		pids[slot] = pid
 		room["seat_pid"] = pids
 	_store_room_seat_pet(room, slot, BattleCard.pet_of(card))
+	# 聊天表情（2026-11-30）：这人在房间 / 对局里能发哪些，只认名片（战斗服务器查不了归属表）。
+	# 在 RoomService.SEAT_SLOT_MAPS 里：换座跟着走、离座一起清。只在服务器进程内用，不广播。
+	var usable_stickers := BattleCard.stickers_of(card)
+	if not usable_stickers.is_empty():
+		seat_stickers[slot] = usable_stickers
+		room["seat_stickers"] = seat_stickers
 	# 不合规则（不是正好 4 个、有这边不认识的族）就不存 —— _room_seat_races 取不到时
 	# 回落默认并留日志。账号服务器只管「有没有资格」，组合规则归这边。
 	_room_accept_seat_races(room, slot, card.get("races", []))
@@ -7743,6 +7869,29 @@ func _room_owned_for_ledger(room: Dictionary, slot: int) -> Array:
 func _crypto_unit_float() -> float:
 	return float(_crypto.generate_random_bytes(4).decode_u32(0)) / 4294967296.0
 
+# 猴子：这个座位这一回合「第一个买的棋子」复制中没中（成功率见 PetService.first_buy_copy_rate）。
+# 返回**掷中的回合号**：等于当前回合 = 这回合中了；否则（-1 或更早的回合）= 没中 / 不是猴子 / 还没开局。
+#
+# 回合内第一次问到时掷一次，记在座位账本上（pet_copy_roll_round / pet_copy_ok_round），之后谁问都是
+# 同一个结果：随 room_state 发给客户端（_build_room_state）、账本买棋子（_economy_ctx）、
+# AI 托管（LiveBotEconomy.prepare）、倒计时到点的自动买。重连、托管交接都不会重掷。
+#   * 用 Crypto 取随机数：randf() 的种子可预测，而这是白给一枚棋子。
+#   * 只在对局进行中掷：大厅里座位还会换人（座位账本跟着人走，RoomService.SEAT_SLOT_MAPS）。
+#   * 不看账本开关（economy_ledger_enabled / carrot_economy_enabled）：关掉账本时客户端照样要这个结果。
+func _room_pet_copy_ok_round(room: Dictionary, slot: int) -> int:
+	if slot < 0 or str(room.get("state", "")) not in [ROOM_PREP, ROOM_BATTLE, ROOM_RESULT]:
+		return -1
+	var pet := _room_seat_pet(room, slot)
+	if not PetService.copies_first_buy(pet):
+		return -1
+	var prep := _room_prep(room, slot)
+	var round_index := int(room.get("round_index", 1))
+	if int(prep.get("pet_copy_roll_round", -1)) != round_index:
+		prep["pet_copy_roll_round"] = round_index
+		if _crypto_unit_float() < PetService.first_buy_copy_rate(pet, round_index, _room_final_round(room)):
+			prep["pet_copy_ok_round"] = round_index
+	return int(prep.get("pet_copy_ok_round", -1))
+
 # --- 出战种族（RacePick，协议 28）----------------------------------------------
 
 # 收下一个座位的出战种族。返回 false = 这份选择不合法，**不存**（取的时候回落默认）。
@@ -7816,8 +7965,9 @@ func _economy_ctx(room: Dictionary, slot: int, action: String) -> Dictionary:
 		"team_stones": _room_team_stones(room, slot),
 		"carrot_bonus_rate": PetService.carrot_bonus_rate(_room_seat_pet(room, slot)),
 		"tiger_growth_rate": PetService.tier1_growth_rate(_room_seat_pet(room, slot)),
-		# 猴子：每回合第一笔买棋子免费多一张（EconomyLedger._pet_first_buy_copy）。
-		"pet_first_buy_copy": PetService.copies_first_buy(_room_seat_pet(room, slot)),
+		# 猴子：这个座位这一回合第一笔买棋子带不带复制品（EconomyLedger._pet_first_buy_copy）。
+		# 11-26 起是概率：出战宠物是猴子、且这一回合掷中了才为真（_room_pet_copy_ok_round）。
+		"pet_first_buy_copy": _room_pet_copy_ok_round(room, slot) == int(room.get("round_index", 1)),
 	}
 	match action:
 		"shop_refresh":
@@ -9109,6 +9259,7 @@ func _rpc_settlement_room_switch() -> void:
 	server_phase = ""
 	last_seat_room_state = {}
 	room_chat_log.clear()
+	seat_stickers_shown.clear()
 	_match_state.reset_applied()
 	_clear_pending_ready("settlement room switch")
 

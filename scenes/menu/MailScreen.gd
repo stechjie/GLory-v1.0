@@ -365,6 +365,9 @@ func item_text(item: Dictionary) -> String:
 			label = _t("头像框", "Frame")
 		"prep_skin":
 			label = _t("棋盘皮肤", "Board skin")
+		"sticker":
+			# 2026-11-30 聊天表情（data/stickers.json）：附件显示成「表情：赞」。
+			label = _t("表情", "Sticker")
 	if label.is_empty():
 		return name_text
 	return "%s: %s" % [label, name_text] if _english() else "%s：%s" % [label, name_text]

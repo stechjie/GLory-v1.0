@@ -6,8 +6,11 @@
 光滑曲线 + 柔和渐变，在 4 倍大的画布上画好再缩小（等于超采样抗锯齿），烘成 PNG。
 游戏里 PrepRefreshEmblem.gd 只负责摆放和动（呼吸 / 摇摆 / 点击转圈），不再画形状。
 
-用法（工程根目录）：python tools/gen_refresh_emblems.py [输出目录]
+用法（工程根目录）：python tools/gen_refresh_emblems.py [输出目录] [--only <kind>[,<kind>...]]
 默认输出到 assets/ui/buttons/refresh_emblem_<kind>.png（256×256）+ refresh_firefly.png。
+--only 只重画列出的图案（firefly 也算一个），别的 PNG 不动 —— 加新皮肤时用，免得旧图因为
+numpy / Pillow 版本不同被改了几个像素、白白多出一堆 diff（12-03 加 bubble 时加的）。
+要装 numpy 和 Pillow（系统 Python 没有就开个临时 venv：python -m venv v && v/Scripts/pip install numpy pillow）。
 """
 import math
 import os
@@ -300,15 +303,94 @@ def draw_firefly():
     return out
 
 
+# ─────────────────────────── 泡泡（珊瑚，12-03） ───────────────────────────
+# 一大一中一小再加一颗小不点，斜着往右上冒（同刷新特效泡泡往上浮）。
+# 底是深梅紫：泡泡要「亮」—— 身子浅海蓝半透明、往右下变深，外缘一圈亮青边（深底上靠亮边出轮廓），
+# 左上一道白月牙高光 + 右下一弯淡青反光，看着是圆鼓鼓的玻璃泡。
+
+BUBBLES = [
+    # (圆心 x, 圆心 y, 半径)；先画的在后面
+    (0.48, -0.36, 0.38),     # 中：右上
+    (-0.20, 0.22, 0.62),     # 大：左下，在最前
+    (-0.14, -0.70, 0.19),    # 小：大泡泡正上方
+    (0.64, 0.46, 0.13),      # 小不点：右下
+]
+
+
+def bubble_layers(cx, cy, r):
+    """返回 (覆盖, 颜色, 不透明度) 三样，给 draw_bubbles 叠。"""
+    nx, ny = (GX - cx) / r, (GY - cy) / r
+    d = np.hypot(nx, ny)
+    cover = np.clip((1.0 - d) * r * R / 2.0, 0, 1)            # 超采样下 2px 软边，缩小后就是抗锯齿
+    shade = np.clip(0.5 + 0.5 * (nx * 0.6 + ny * 0.8), 0, 1)    # 0 = 左上（迎光）… 1 = 右下
+    col = lerp(rgb("e0faff"), rgb("4fb2ea"), shade ** 0.9)
+    # 越靠边越深一点（球的厚度感），最外一圈再提亮成青白亮边
+    col = lerp(col, rgb("2a7fc8"), np.clip((d - 0.62) / 0.30, 0, 1) * 0.45)
+    edge = np.clip(1 - np.abs(d - 0.93) / 0.07, 0, 1)
+    col = lerp(col, rgb("e6fcff"), edge * 0.85)
+    alpha = 0.66 + 0.28 * np.clip((d - 0.35) / 0.6, 0, 1) + edge * 0.06
+    return cover, col, alpha
+
+
+def crescent(cx, cy, r, ang, at, thick, span):
+    """沿泡泡内侧一弯月牙（高光 / 反光）：ang 朝向（弧度），at 离圆心多远（占半径），span 张开角度。"""
+    nx, ny = (GX - cx) / r, (GY - cy) / r
+    d = np.hypot(nx, ny)
+    a = np.arctan2(ny, nx)
+    da = np.abs((a - ang + np.pi) % (2 * np.pi) - np.pi)
+    along = np.clip(1 - da / span, 0, 1) ** 0.8
+    across = np.clip(1 - np.abs(d - at) / thick, 0, 1) ** 1.2
+    return along * across
+
+
+def draw_bubbles():
+    out = blank()
+    union = np.zeros((W, W), np.float32)
+    for cx, cy, r in BUBBLES:
+        union = np.maximum(union, np.clip((1.0 - np.hypot(GX - cx, GY - cy) / r) * r * R / 2.0, 0, 1))
+    glow(out, union, rgb("6fd6ff"), 0.45, 10)
+    drop_shadow(out, union, 0.40, 5, 5)
+    for cx, cy, r in BUBBLES:
+        cover, col, alpha = bubble_layers(cx, cy, r)
+        over(out, col, cover * alpha)
+        # 左上白月牙高光（-135° 方向），右下一弯淡青反光（45°），小泡泡也有，缩小后是一个亮点
+        hl = crescent(cx, cy, r, math.radians(-128), 0.66, 0.16, math.radians(48))
+        over(out, rgb("ffffff"), hl * cover * 0.95)
+        dot = np.clip(1 - np.hypot(GX - (cx - 0.20 * r), GY - (cy - 0.50 * r)) / (0.09 * r), 0, 1)
+        over(out, rgb("ffffff"), dot * cover * 0.9)
+        rf = crescent(cx, cy, r, math.radians(48), 0.76, 0.10, math.radians(38))
+        over(out, rgb("b8f2ff"), rf * cover * 0.55)
+    return out
+
+
+DRAWERS = {
+    "petal": ("refresh_emblem_petal.png", draw_sakura),
+    "frost": ("refresh_emblem_frost.png", draw_snowflake),
+    "fire": ("refresh_emblem_fire.png", draw_flame),
+    "wisp": ("refresh_emblem_wisp.png", draw_moon),
+    "bubble": ("refresh_emblem_bubble.png", draw_bubbles),
+    "firefly": ("refresh_firefly.png", draw_firefly),
+}
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "assets", "ui", "buttons")
+    args = sys.argv[1:]
+    only = None
+    if "--only" in args:
+        at = args.index("--only")
+        only = [k.strip() for k in args[at + 1].split(",") if k.strip()]
+        del args[at:at + 2]
+        unknown = [k for k in only if k not in DRAWERS]
+        if unknown:
+            sys.exit("不认识的图案：%s（可选：%s）" % (", ".join(unknown), ", ".join(DRAWERS)))
+    out_dir = args[0] if args else os.path.join(root, "assets", "ui", "buttons")
     os.makedirs(out_dir, exist_ok=True)
-    for kind, fn in (("petal", draw_sakura), ("frost", draw_snowflake), ("fire", draw_flame), ("wisp", draw_moon)):
-        save(fn(), os.path.join(out_dir, "refresh_emblem_%s.png" % kind))
+    for kind, (name, fn) in DRAWERS.items():
+        if only is not None and kind not in only:
+            continue
+        save(fn(), os.path.join(out_dir, name))
         print("wrote", kind)
-    save(draw_firefly(), os.path.join(out_dir, "refresh_firefly.png"))
-    print("wrote firefly")
 
 
 if __name__ == "__main__":

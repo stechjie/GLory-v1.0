@@ -26,6 +26,8 @@ const PetPreview := preload("res://scripts/pets/PetPreview.gd")
 # 与 PrepShopRaceIcon.LOGO_PATHS 同一批图。新种族没出图时这一块留空，不报错。
 const RACE_LOGO_PATH := "res://assets/ui/race_logos/%s.png"
 const PrepSkin := preload("res://scenes/prep/PrepSkin.gd")
+# 皮肤卡那一行横着滑：按在卡片按钮上也能拖（ScrollContainer 自带的拖动会被按钮吃掉）。
+const TouchScrollContainer := preload("res://ui/components/TouchScrollContainer.gd")
 # 点击种族图标查看羁绊效果；选择按钮独立修改出战草稿。
 const SynergyBond := preload("res://scenes/prep/panels/SynergyPanel.gd")
 # 要在商城集齐棋子才能出战的种族（2026-10-10 赤律族）。规则与商城棋子页同一份。
@@ -48,8 +50,14 @@ const PET_PAGE_ROWS := 2
 const RACE_CARD_SIZE := Vector2(174, 144)
 const RACE_LOGO_SIZE := Vector2(62, 62)
 const UNIT_TILE_SIZE := Vector2(112, 122)
-const SKIN_CARD_SIZE := Vector2(300, 0)
-const SKIN_PREVIEW_SIZE := Vector2(276, 155)   # 预览图是实机画面截的 16:9
+const SKIN_CARD_SIZE := Vector2(340, 0)        # 皮肤卡最宽（宽屏、卡少时）
+# 12.01：所有皮肤卡排成一行。屏幕放得下就把卡缩到正好一屏，最窄缩到这么宽；再窄就横着滑。
+# 260 是两样东西决定的：预览图还看得清（196×110），「去获取」按钮和名字不挤。
+const SKIN_CARD_MIN_WIDTH := 260.0
+const SKIN_CARD_GAP := 20
+# 卡框（card.png）的金边 + 角上叶子比旧留白 16/20 宽，预览图会顶到框上；留白加到压在金边内侧。
+const SKIN_CARD_PAD := Vector4(30, 36, 30, 24)
+const SKIN_PREVIEW_SIZE := Vector2(276, 155)   # 预览图是实机画面截的 16:9（卡最宽时的大小）
 
 # 宠物技能浮框（10.15 第 3 点）。宽度固定、高度按文案量（见 _fit_pet_tip）：
 # 最长的一条是英文老虎技能说明（361 字符），中文只有 122 —— 写死高度不是留一大片
@@ -58,7 +66,6 @@ const PET_TIP_WIDTH := 620.0
 const PET_TIP_PAD := 16.0
 const PET_TIP_GAP := 6.0
 const PET_TIP_MIN_HEIGHT := 120.0
-const PET_TIP_MAX_HEIGHT := 420.0
 
 var _title_label: Label
 var _tab_row: HBoxContainer
@@ -154,20 +161,25 @@ func _apply_tutorial_input_lock(node: Node) -> void:
 
 # --- 棋盘皮肤页 ---
 var _skin_box: VBoxContainer
-var _skin_cards: Dictionary = {}   # skin id -> {"panel", "name", "button"}
+var _skin_scroll: ScrollContainer
+var _skin_row: HBoxContainer
+var _skin_cards: Dictionary = {}   # skin id -> {"panel", "preview", "name", "button"}
 # 进入皮肤页时读取账号归属和商城目录；已知活动皮肤始终需要解锁。
 var _skin_ownership: int = SkinOwnership.NOT_LOADED
 var _skin_sold: Dictionary = {}    # 商城里卖的皮肤 id -> true
 var _skin_owned: Dictionary = {}   # 买过的内容 id -> true
 var _skin_trials: Dictionary = {}  # 正在体验的皮肤 id -> 到期时间（体验卡）
 var _skin_busy := false
-const ACTIVITY_SKINS := ["prep_skin_ice", "prep_skin_sakura", "prep_skin_nightwisp"]
+# 不在商城卖、只能从别处拿（七日登录 / 祈愿 / 赛季通行证）的皮肤：商城目录里没有它们，不列在这里会被当成免费。
+# prep_skin_coral = 第 1 季通行证免费轨 Lv50（2026-12-01），名单同 ShopScreen.PASS_SKINS。
+const ACTIVITY_SKINS := ["prep_skin_ice", "prep_skin_sakura", "prep_skin_nightwisp", "prep_skin_coral"]
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_race_draft = PlayerProfile.get_selected_races()
 	_build()
 	resized.connect(_on_resized)
+	_fit_skin_cards.call_deferred()
 	if not PlayerProfile.pets_changed.is_connected(_refresh):
 		PlayerProfile.pets_changed.connect(_refresh)
 	if not PlayerProfile.races_changed.is_connected(_on_races_changed):
@@ -189,6 +201,7 @@ func _on_resized() -> void:
 		_refresh_pets()
 	if _race_roster_grid != null:
 		_refresh_race_roster()
+	_fit_skin_cards.call_deferred()
 
 func _exit_tree() -> void:
 	if PlayerProfile.pets_changed.is_connected(_refresh):
@@ -364,8 +377,13 @@ func _build_pet_tip() -> void:
 	_pet_tip.visible = false
 	_pet_tip.custom_minimum_size = Vector2(PET_TIP_WIDTH, PET_TIP_MIN_HEIGHT)
 	_pet_tip.size = Vector2(PET_TIP_WIDTH, PET_TIP_MIN_HEIGHT)
-	_pet_tip.add_theme_stylebox_override("panel",
-		Kit.box("card", Vector4(PET_TIP_PAD + 6, PET_TIP_PAD + 8, PET_TIP_PAD + 6, PET_TIP_PAD)))
+	var tip_style := Kit.box("card")
+	# The frame's corners and leaves are larger than the old manual text padding.
+	tip_style.content_margin_left = maxf(PET_TIP_PAD, tip_style.texture_margin_left + 8.0)
+	tip_style.content_margin_top = maxf(PET_TIP_PAD, tip_style.texture_margin_top + 8.0)
+	tip_style.content_margin_right = maxf(PET_TIP_PAD, tip_style.texture_margin_right + 8.0)
+	tip_style.content_margin_bottom = maxf(PET_TIP_PAD, tip_style.texture_margin_bottom + 8.0)
+	_pet_tip.add_theme_stylebox_override("panel", tip_style)
 	_pet_tip_rows = []
 
 	var eyebrow := Label.new()
@@ -403,6 +421,8 @@ func _build_pet_tip() -> void:
 # 浮框里的一行：按加入顺序记下来，高度和位置由 _fit_pet_tip 统一摆。
 func _add_pet_tip_row(row: Control) -> void:
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if row is Label:
+		row.set_meta("pet_tip_font_size", row.get_theme_font_size("font_size"))
 	_pet_tip.add_child(row)
 	_pet_tip_rows.append(row)
 
@@ -456,13 +476,40 @@ func _hide_pet_tip() -> void:
 # 当前宽度重排，这个值立刻就是真的；不去读外层控件的 `get_combined_minimum_size()`，
 # 那个是缓存（见 _build_pet_tip 里的三个坑）。
 func _fit_pet_tip() -> void:
-	var inner := PET_TIP_WIDTH - PET_TIP_PAD * 2.0
-	var cursor := PET_TIP_PAD
+	var bounds := SafeArea.rect()
+	if bounds.size.x <= 0.0 or bounds.size.y <= 0.0:
+		bounds = get_viewport_rect()
+	var width := minf(PET_TIP_WIDTH, maxf(180.0, bounds.size.x - 24.0))
+	_pet_tip.custom_minimum_size.x = width
+	var style := _pet_tip.get_theme_stylebox("panel")
+	var pad := Vector4(style.get_content_margin(SIDE_LEFT), style.get_content_margin(SIDE_TOP),
+		style.get_content_margin(SIDE_RIGHT), style.get_content_margin(SIDE_BOTTOM))
+	for row in _pet_tip_rows:
+		if row is Label:
+			row.add_theme_font_size_override("font_size", int(row.get_meta("pet_tip_font_size")))
+	var desired := _layout_pet_tip_rows(width, pad)
+	# Normal descriptions grow the frame; only unusually short viewports reduce font size.
+	for attempt in range(16):
+		if desired <= bounds.size.y - 24.0:
+			break
+		var changed := false
+		for row in _pet_tip_rows:
+			if row is Label and row.get_theme_font_size("font_size") > 10:
+				row.add_theme_font_size_override("font_size", row.get_theme_font_size("font_size") - 1)
+				changed = true
+		if not changed:
+			break
+		desired = _layout_pet_tip_rows(width, pad)
+	_pet_tip.size = Vector2(width, maxf(PET_TIP_MIN_HEIGHT, desired))
+
+func _layout_pet_tip_rows(width: float, pad: Vector4) -> float:
+	var inner := maxf(1.0, width - pad.x - pad.z)
+	var cursor := pad.y
 	var first := true
 	for row in _pet_tip_rows:
 		if row == null or not is_instance_valid(row):
 			continue
-		row.size.x = inner          # 先定宽，下面量到的高度才是按这个宽度换行的
+		row.size.x = inner
 		if not row.visible:
 			continue
 		if not first:
@@ -470,26 +517,26 @@ func _fit_pet_tip() -> void:
 		first = false
 		var row_height := row.get_minimum_size().y
 		row.size = Vector2(inner, row_height)
-		row.position = Vector2(PET_TIP_PAD, cursor)
+		row.position = Vector2(pad.x, cursor)
 		cursor += row_height
-	_pet_tip.size = Vector2(PET_TIP_WIDTH,
-		clampf(cursor + PET_TIP_PAD, PET_TIP_MIN_HEIGHT, PET_TIP_MAX_HEIGHT))
-
-
+	return cursor + pad.w
 # 贴着被点的模型放：优先放它下面，下面放不下就翻到上面，最后一律夹回屏内
 #（圆角屏的安全区、窄屏都不至于把它顶出画面）。
 func _place_pet_tip(art: Control) -> void:
-	var view := get_viewport_rect().size
+	var bounds := SafeArea.rect()
+	if bounds.size.x <= 0.0 or bounds.size.y <= 0.0:
+		bounds = get_viewport_rect()
+	var view := bounds.end
 	var tip_size := _pet_tip.size
-	var pos := Vector2((view.x - tip_size.x) * 0.5, (view.y - tip_size.y) * 0.5)
+	var pos := bounds.get_center() - tip_size * 0.5
 	if art != null and is_instance_valid(art) and art.is_inside_tree():
 		var rect := art.get_global_rect()
 		pos.x = rect.get_center().x - tip_size.x * 0.5
 		pos.y = rect.position.y + rect.size.y + 10.0
 		if pos.y + tip_size.y > view.y - 12.0:
 			pos.y = rect.position.y - tip_size.y - 10.0
-	pos.x = clampf(pos.x, 12.0, maxf(12.0, view.x - tip_size.x - 12.0))
-	pos.y = clampf(pos.y, 12.0, maxf(12.0, view.y - tip_size.y - 12.0))
+	pos.x = clampf(pos.x, bounds.position.x + 12.0, maxf(bounds.position.x + 12.0, view.x - tip_size.x - 12.0))
+	pos.y = clampf(pos.y, bounds.position.y + 12.0, maxf(bounds.position.y + 12.0, view.y - tip_size.y - 12.0))
 	_pet_tip.global_position = pos
 
 
@@ -505,6 +552,7 @@ func _switch_tab(tab_id: int) -> void:
 		if _skin_ownership == SkinOwnership.NOT_LOADED or _skin_ownership == SkinOwnership.FAILED:
 			_load_skin_ownership()
 		_refresh_skins()
+		_fit_skin_cards.call_deferred()
 
 func _refresh() -> void:
 	if _cards_row == null:
@@ -610,17 +658,10 @@ func _build_card(pet_id: String, starter_mode: bool) -> Control:
 	var effect_lbl := Label.new()
 	effect_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	effect_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	effect_lbl.max_lines_visible = 2
-	effect_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	effect_lbl.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	effect_lbl.add_theme_font_size_override("font_size", Tokens.FONT_MIN_READABLE)
 	effect_lbl.add_theme_color_override("font_color", Kit.INK)
-	if pet_id == "pet_tiger":
-		var growth := roundi(PetService.tier1_growth_rate(pet_id) * 100.0)
-		var summary := ("Per star-up, Tier 1:\nHP, ATK, DEF +%d%%" if UnitDetailFormat.is_en()
-			else "每次升星：一阶棋子\n生命、攻击、防御 +%d%%")
-		effect_lbl.text = summary % growth
-	else:
-		effect_lbl.text = PetService.effect_text(pet_id)
+	effect_lbl.text = PetService.card_summary_text(pet_id)
 	content.add_child(effect_lbl)
 	return card
 
@@ -955,6 +996,13 @@ func _prompt_race_shop(race: String) -> void:
 				unit_shop_requested.emit(race),
 	})
 
+# 从活动页（冰雪棋盘的七日登录）返回：切回棋盘皮肤页签。
+func show_skins() -> void:
+	if PlayerProfile.needs_starter_pick:
+		return
+	_switch_tab(Tab.SKINS)
+
+
 # 从商城「去备战」进来：切到种族页、看那一族。
 func show_races(race: String = "") -> void:
 	if PlayerProfile.needs_starter_pick:
@@ -1029,30 +1077,54 @@ func _build_skin_box() -> Control:
 	_skin_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	_skin_box.add_theme_constant_override("separation", 18)
 	_skin_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# 占满标题、页签下面剩的高度，卡片在里面上下居中：标题缎带留在顶上，不跟着卡片一起掉到屏幕中间。
+	_skin_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# 11.26：去掉卡片上方那行「对局里摆放界面的样子，只有你自己看得见。」说明文字。
 
-	var hint := Label.new()
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_size_override("font_size", 18)
-	Kit.on_backdrop(hint)
-	hint.text = tr("skin_tab_hint")
-	_skin_box.add_child(hint)
-
-	var cards := HFlowContainer.new()
-	cards.alignment = FlowContainer.ALIGNMENT_CENTER
-	cards.add_theme_constant_override("h_separation", 24)
-	cards.add_theme_constant_override("v_separation", 18)
-	cards.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_skin_box.add_child(cards)
+	# 12.01：原来是自动换行的 HFlowContainer，加了第 5 张（珊瑚）以后在 1600×720 的手机上
+	# 排成 4+1 两行，第二行掉出屏幕底下。改成一行横着滑：宽度由 _fit_skin_cards 按屏幕算。
+	_skin_scroll = TouchScrollContainer.new()
+	_skin_scroll.name = "SkinScroll"
+	_skin_scroll.drag_horizontal = true
+	_skin_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_skin_box.add_child(_skin_scroll)
+	_skin_row = HBoxContainer.new()
+	_skin_row.name = "SkinCards"
+	# 放得下时居中（行的最小宽度 = 滚动区宽度）；放不下时行比滚动区宽，从左边开始滑。
+	_skin_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_skin_row.add_theme_constant_override("separation", SKIN_CARD_GAP)
+	_skin_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_skin_scroll.add_child(_skin_row)
 	# 同种族页：卡片只建一次（目录随安装包走，开着这一页不会变），之后只改状态。
 	for entry in PrepSkin.catalog():
-		cards.add_child(_build_skin_card(str((entry as Dictionary).get("id", ""))))
+		_skin_row.add_child(_build_skin_card(str((entry as Dictionary).get("id", ""))))
 	return _skin_box
+
+# 一行摆下所有皮肤卡：卡宽 =（可用宽度 − 间距）÷ 张数，夹在 SKIN_CARD_MIN_WIDTH 和 SKIN_CARD_SIZE.x 之间。
+# 夹到最窄还放不下（卡更多、或刘海屏让出了两边）时就保持最窄，玩家横着滑。
+# 可用宽度取内容列（_skin_box 的父节点）：它铺满屏、已经让出了安全区，切页签时也一直有尺寸。
+func _fit_skin_cards() -> void:
+	if _skin_row == null or _skin_cards.is_empty() or not is_inside_tree():
+		return
+	var column := _skin_box.get_parent() as Control
+	var avail := column.size.x if column != null and column.size.x > 0.0 else get_viewport_rect().size.x
+	var count := _skin_cards.size()
+	var width := clampf((avail - Tokens.PAD * 2 - SKIN_CARD_GAP * (count - 1)) / count,
+		SKIN_CARD_MIN_WIDTH, SKIN_CARD_SIZE.x)
+	width = floorf(width)
+	var preview_width := width - (SKIN_CARD_SIZE.x - SKIN_PREVIEW_SIZE.x)
+	var preview := Vector2(preview_width, roundf(preview_width * SKIN_PREVIEW_SIZE.y / SKIN_PREVIEW_SIZE.x))
+	for skin_id in _skin_cards:
+		var parts: Dictionary = _skin_cards[skin_id]
+		(parts["panel"] as Control).custom_minimum_size = Vector2(width, 0)
+		(parts["preview"] as Control).custom_minimum_size = preview
+	_skin_row.custom_minimum_size = Vector2(avail, 0)
 
 func _build_skin_card(skin_id: String) -> Control:
 	var card := PanelContainer.new()
 	card.custom_minimum_size = SKIN_CARD_SIZE
 	card.add_theme_stylebox_override("panel",
-		Kit.box("card", Vector4(16, 20, 16, 16)))
+		Kit.box("card", SKIN_CARD_PAD))
 	var content := VBoxContainer.new()
 	content.add_theme_constant_override("separation", 10)
 	card.add_child(content)
@@ -1070,6 +1142,8 @@ func _build_skin_card(skin_id: String) -> Control:
 
 	var name_lbl := Label.new()
 	name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# 卡缩窄以后「体验中 · 剩 X」那行可能比卡宽：折行，不把卡撑宽（撑宽了一行就又放不下了）。
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_lbl.add_theme_font_size_override("font_size", 24)
 	name_lbl.add_theme_color_override("font_color", Kit.INK)
 	content.add_child(name_lbl)
@@ -1081,7 +1155,7 @@ func _build_skin_card(skin_id: String) -> Control:
 	btn.pressed.connect(_on_skin_card_pressed.bind(skin_id))
 	content.add_child(btn)
 
-	_skin_cards[skin_id] = {"panel": card, "name": name_lbl, "button": btn}
+	_skin_cards[skin_id] = {"panel": card, "preview": preview, "name": name_lbl, "button": btn}
 	return card
 
 # 商城目录 + 归属。只在进这一页时拉，失败下次进来再拉。
@@ -1137,7 +1211,7 @@ func _refresh_skin_card(skin_id: String, is_active: bool) -> void:
 			str(_skin_trials[skin_id]))
 	var panel: PanelContainer = parts["panel"]
 	panel.add_theme_stylebox_override("panel",
-		Kit.box("card", Vector4(16, 20, 16, 16), ACTIVE_TINT if is_active else Color.WHITE))
+		Kit.box("card", SKIN_CARD_PAD, ACTIVE_TINT if is_active else Color.WHITE))
 	var btn: Button = parts["button"]
 	var loading := _skin_ownership in [SkinOwnership.NOT_LOADED, SkinOwnership.LOADING]
 	if is_active:

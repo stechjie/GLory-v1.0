@@ -51,7 +51,7 @@ import secrets
 import time
 import uuid
 
-from app import avatar_catalog, db, ranked, shop, trial
+from app import avatar_catalog, db, ranked, shop, stickers, trial
 
 log = logging.getLogger("glory.loadout")
 
@@ -209,6 +209,9 @@ class Loadout:
     tier: int = -1
     # 棋盘皮肤 id；空串 = 默认（名片上不带这个字段）。
     prep_skin: str = ""
+    # 能用的聊天表情 id（2026-11-30，app/stickers.py）。战斗服务器查不了归属表，
+    # 房间 / 对局里发表情只认名片上的这一份（BattleCard.stickers_of）。空 = 名片上不带这个字段。
+    stickers: tuple[int, ...] = ()
 
 
 async def build_loadout(player_id: uuid.UUID) -> Loadout:
@@ -257,6 +260,14 @@ async def build_loadout(player_id: uuid.UUID) -> Loadout:
     if skin and (skin == PREP_SKIN_DEFAULT or not _PREP_SKIN_ID.match(skin) or not entitled(skin)):
         skin = ""
 
+    # 聊天表情：清单读不到（部署漏复制 data/stickers.json）就不带 —— 房间里发不了表情，
+    # 但入座、开局一样都不能被它拖垮。日志里喊出来。
+    try:
+        usable_stickers = tuple(stickers.usable_ids(owned)[:stickers.MAX_CARD_STICKERS])
+    except stickers.StickerUnavailable:
+        log.exception("出战名片不带表情：表情清单读不到")
+        usable_stickers = ()
+
     return Loadout(
         player_id=str(player_id),
         friend_code=str(row["friend_code"] or ""),
@@ -269,6 +280,7 @@ async def build_loadout(player_id: uuid.UUID) -> Loadout:
         tier=ranked.tier_of(int(rank_row["score"]))
             if rank_row is not None and int(rank_row["games"]) > 0 else -1,
         prep_skin=skin,
+        stickers=usable_stickers,
     )
 
 
@@ -361,6 +373,10 @@ def card_payload(
     # 棋盘皮肤（11-18）：别人清路时按它演扫光。默认皮肤不带，省名片长度。
     if loadout.prep_skin:
         payload["skin"] = loadout.prep_skin
+    # 聊天表情（2026-11-30）：房间 / 对局里能发哪些。旧战斗服务器不认识这个字段 ——
+    # 加字段向后兼容（见 CARD_VERSION）。新战斗服务器拿到没有这个字段的旧名片：一个都不让发。
+    if loadout.stickers:
+        payload["stickers"] = [int(s) for s in loadout.stickers]
     if match_uid and team >= 0:
         # 会合键：六个人拿着同一个 match 各自连上去，谁先到谁建房，后到的进同一间。
         # 账号服务器说不出「去几号房」—— 房间是客户端连上去才建的（第 4a 步的发现）。

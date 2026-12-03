@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app import db
+from app import db, season_pass, season_tasks
 
 log = logging.getLogger("glory.seasons")
 
@@ -80,3 +80,17 @@ async def loop() -> None:
             raise
         except Exception:  # noqa: BLE001 - 一轮出错不该让循环停掉
             log.exception("赛季结算出错，下一轮再试")
+        # 通行证赛季结束补发（app/season_pass.py）。单独 try：排位结算出错不该挡住它，反过来也一样。
+        try:
+            await season_pass.settle_ended()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("通行证赛季结束补发出错，下一轮再试")
+        # 清掉 35 天前的每日 / 每周任务（app/season_tasks.py）。050 没跑时这里报错，只记日志。
+        try:
+            await season_tasks.prune()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("清旧通行证任务出错，下一轮再试")

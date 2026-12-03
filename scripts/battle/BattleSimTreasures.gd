@@ -191,7 +191,10 @@ static func _apply_attack_treasure_effects(attacker: Dictionary, target: Diction
 	if _f_has_set(attacker, "element") and _treasure_ready(attacker, "set_element", float(state.elapsed)) and RngService.rng.randf() < 0.20:
 		_apply_element_set_burst(attacker, target, state)
 		_set_treasure_cd(attacker, "set_element", float(state.elapsed), 2.0)
-	if _f_has_treasure(attacker, "ctrl_shockwave") and _treasure_ready(attacker, "ctrl_shockwave", float(state.elapsed)):
+	# 11.29 用户定：震荡余波开战 2 秒后才开始生效，前 2 秒的普攻不触发、也不占它的冷却。
+	# （当天先把腐蚀毒针 / 打断锁链 / 时空压缩也一起延后，用户改定这三件前 2 秒照常触发。）
+	var shock_live := float(state.elapsed) >= SHOCKWAVE_START_SEC - 0.0001
+	if shock_live and _f_has_treasure(attacker, "ctrl_shockwave") and _treasure_ready(attacker, "ctrl_shockwave", float(state.elapsed)):
 		var shock_duration := 2.0 if _f_has_linkage(attacker, "link_hu_pai_master") else 1.0
 		StatusEffectService.add_status(target, "stun", shock_duration, {})
 		_set_treasure_cd(attacker, "ctrl_shockwave", float(state.elapsed), 5.0)
@@ -200,7 +203,8 @@ static func _apply_attack_treasure_effects(attacker: Dictionary, target: Diction
 		_set_treasure_cd(attacker, "ctrl_corrosive_needle", float(state.elapsed), 5.0)
 	if _f_has_treasure(attacker, "ctrl_interrupt_chain") and _treasure_ready(attacker, "ctrl_interrupt_chain", float(state.elapsed)):
 		if RngService.rng.randf() < 0.25:
-			StatusEffectService.interrupt(target, 1.5)
+			# 11.26 用户定：缴械 1.5 → 2 秒。
+			StatusEffectService.interrupt(target, 2.0)
 			if _f_has_linkage(attacker, "link_paralysis_shackles"):
 				_apply_attribute_effect("ice", attacker, target)
 				StatusEffectService.add_status(target, "ice_vulnerable", 4.0, {"pct": 0.25})
@@ -219,7 +223,12 @@ static func _apply_opening_treasures(player: Array, event_log: Array[String]) ->
 		if _ignores_treasure(f):
 			continue
 		if _f_has_treasure(f, "def_iron_wall"):
-			f.defense = int(f.get("defense", 0)) + 10
+			# 11.26 用户定：防御 +10 → 防御 +15、魔抗 +20。
+			# 没填魔抗的单位平时按防御当魔抗算（DamageService.effective_magic_resist），
+			# 所以先按加成前的防御取底，再各加各的。
+			var wall_mres_base := int(f.get("mres", 0)) if f.has("mres") else int(f.get("defense", 0))
+			f.defense = int(f.get("defense", 0)) + 15
+			f.mres = wall_mres_base + 20
 		# 11.01：生命丰碑、血契、宠物与防御套 / 金钱套同进开场加法池（_add_open_pct），
 		# 闪避按 1-(1-a)(1-b) 叠加。
 		if _f_has_treasure(f, "def_life_monument"):
@@ -227,8 +236,8 @@ static func _apply_opening_treasures(player: Array, event_log: Array[String]) ->
 		if _f_has_treasure(f, "def_phantom_step"):
 			f.dodge = DamageService.stack_dodge(float(f.get("dodge", 0.0)), 0.20)
 		if _f_has_treasure(f, "ctrl_time_compress"):
-			f.skill_cd_multiplier = 0.75
-			f.skill_ready = float(f.get("skill_ready", 0.0)) * 0.75
+			f.skill_cd_multiplier = TIME_COMPRESS_OWN_CD_MULT
+			f.skill_ready = float(f.get("skill_ready", 0.0)) * TIME_COMPRESS_OWN_CD_MULT
 		if _f_has_treasure(f, "atk_blood_pact"):
 			_add_open_pct(f, "atk", 0.50 if _f_has_linkage(f, "link_hu_pai_master") else 0.25)
 			# Blood Pact pays HP for power but is not allowed to kill its holder.
@@ -249,6 +258,33 @@ static func _apply_opening_treasures(player: Array, event_log: Array[String]) ->
 			# （BattleSimShared._fighter_from_cell → UnitGrowth.stat_multiplier）。
 	if GameState.owned_treasures.has("ctrl_time_compress"):
 		event_log.append(TranslationServer.translate("log_time_compress"))
+
+
+# 11.29 用户定：时空压缩再加一条——敌方全体技能冷却 +15%。
+#   · 第一次放技能的时间不延后（用户定），只拉长放过之后的每一次冷却。
+#   · 只要持有方有一枚吃宝藏的棋子带着它就生效；同一方多人持有不叠加。
+#   · 对象：敌方的普通棋子、佣兵、法阵友军里「有冷却的主动技能」（BattleSimShared.has_active_cooldown_skill）。
+#     Boss、偷袭者这类无冷却技能、被动技能都不受影响。
+#   · 与对方自己的时空压缩相乘：0.75 × 1.15。
+# 两边的开场宝藏都发完之后再调（对方自己的 0.75 已经写好）。开战后才出现的单位（分身照抄本体，会带上；
+# 新召唤出来的不带）不补。
+const TIME_COMPRESS_ENEMY_CD_MULT := 1.15
+const TIME_COMPRESS_OWN_CD_MULT := 0.75
+# 11.29 用户定：震荡余波开战这么多秒后才开始生效。
+const SHOCKWAVE_START_SEC := 2.0
+
+static func _apply_time_compress_enemy_cooldown(holders: Array, opponents: Array) -> void:
+	var active := false
+	for f in holders:
+		if not _ignores_treasure(f) and _f_has_treasure(f, "ctrl_time_compress"):
+			active = true
+			break
+	if not active:
+		return
+	for o in opponents:
+		if not BattleSimShared.has_active_cooldown_skill(o):
+			continue
+		o["skill_cd_multiplier"] = float(o.get("skill_cd_multiplier", 1.0)) * TIME_COMPRESS_ENEMY_CD_MULT
 
 
 static func _apply_post_damage_treasures(attacker: Dictionary, target: Dictionary, state: Dictionary, dealt: int) -> void:
@@ -855,11 +891,12 @@ static func _apply_human_rally_step(state: Dictionary, f: Dictionary) -> void:
 
 
 # ---------------------------------------------------------------------------
-# 神族 7（9.24 改）：第 1 秒起每 5 秒，全队（不含佣兵 / 法阵友军）无敌 1 秒。
+# 神族 7（9.24 改，11.26 调）：第 3 秒起每 5 秒，全队（不含佣兵 / 法阵友军）无敌 1.25 秒。
 # 只免普攻与技能伤害；中毒 / 流血 / 灼烧照吃（invulnerable 带 dot_pass，见 DamageService）。
-const GOD_PULSE_FIRST_TICK := 10    # 1.0 秒
+# 11.26 用户定：首次 1.0 → 3.0 秒，无敌 1.0 → 1.25 秒。
+const GOD_PULSE_FIRST_TICK := 30    # 3.0 秒
 const GOD_PULSE_PERIOD_TICKS := 50  # 5.0 秒
-const GOD_PULSE_DURATION := 1.0
+const GOD_PULSE_DURATION := 1.25
 
 static func _apply_god_divine_pulse(state: Dictionary, alive: Array) -> void:
 	var tick := int(round(float(state.elapsed) / TICK_SEC))
@@ -897,10 +934,11 @@ static func _apply_undead_poison_heal(attacker: Dictionary, state: Dictionary, t
 
 
 # ---------------------------------------------------------------------------
-# 暗族 7：暗族棋子每次普攻，目标攻/防/攻速各 -3.3%，自己各 +3.3%。
-# 均按开战基础值计算，各自最多 10 层（2026-11-21 用户定：3% / 15 层 → 3.3% / 10 层）。
-const DARK_SAP_TARGET_PCT := 0.033
-const DARK_SAP_SELF_PCT := 0.033
+# 暗族 7：暗族棋子每次普攻，目标攻/防/攻速各 -3%，自己各 +3%。
+# 均按开战基础值计算，各自最多 10 层（2026-11-21 用户定：3% / 15 层 → 3.3% / 10 层；
+# 2026-11-27 用户定：3.3% → 3%，仍 10 层）。
+const DARK_SAP_TARGET_PCT := 0.03
+const DARK_SAP_SELF_PCT := 0.03
 const DARK_SAP_MAX_STACKS := 10
 
 static func _apply_dark_sap(attacker: Dictionary, target: Dictionary, state: Dictionary) -> void:

@@ -8,6 +8,8 @@ extends RefCounted
 #   spark()   小光点：高斯软点；
 #   shard()   冰碴：不规则的尖菱形，冰蓝的面 + 深蓝描边 + 一条白棱线（深描边才压得住冰雪底图）；
 #   glint()   冰面闪光：白色亮心 + 冰蓝十字星芒，颜色直接画在图里。
+#   bubble()  泡泡（12-03 珊瑚）：透明的球，边缘一圈海蓝、左上一道白高光，颜色直接画在图里；
+#   pop_ring() 泡泡破掉的那一圈水环：细圆环，粒子从小放大、淡掉。
 # 图里「尖」都朝上（图片上方）。
 
 const SUPERSAMPLE := 4
@@ -82,6 +84,14 @@ static func shard() -> ImageTexture:
 
 static func glint() -> ImageTexture:
 	return _cached_texture("glint", _draw_glint)
+
+
+static func bubble() -> ImageTexture:
+	return _cached_texture("bubble", _draw_bubble)
+
+
+static func pop_ring() -> ImageTexture:
+	return _cached_texture("pop_ring", _draw_pop_ring)
 
 
 static func _cached_texture(key: String, maker: Callable) -> ImageTexture:
@@ -227,6 +237,65 @@ static func _draw_shard() -> Image:
 
 
 const GLINT_RAY := Color(0.30, 0.64, 1.0)
+
+# 泡泡：卷轴纸是浅米色、卡牌五颜六色，纯白泡泡会糊掉；边缘一圈深一点的海蓝才看得出轮廓（同冰碴的深描边）。
+const BUBBLE_RIM := Color(0.16, 0.56, 0.86)
+const BUBBLE_BODY := Color(0.72, 0.93, 1.0)
+const BUBBLE_EDGE := 0.88       # 球的外缘（留一圈给抗锯齿）
+
+
+static func _draw_bubble() -> Image:
+	var size := 64
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var aa := 2.0 / size
+	for py in size:
+		for px in size:
+			var x := ((float(px) + 0.5) / size - 0.5) * 2.0
+			var y := ((float(py) + 0.5) / size - 0.5) * 2.0
+			var d := sqrt(x * x + y * y)
+			var cover := 1.0 - smoothstep(BUBBLE_EDGE - aa, BUBBLE_EDGE + aa, d)
+			if cover <= 0.0:
+				img.set_pixel(px, py, Color(1, 1, 1, 0))
+				continue
+			# 球身：中间淡、越靠边越实（像肥皂泡的边缘反光）。12-03 第二版：中间也给到 0.22，
+			# 屏幕上 20～60px 的泡泡只有一圈细边时看着像空心圆圈，不像一颗颗泡泡。
+			var body_a := 0.22 + 0.45 * smoothstep(0.30, BUBBLE_EDGE, d)
+			var col := BUBBLE_BODY.lerp(BUBBLE_RIM, smoothstep(0.50, BUBBLE_EDGE, d))
+			# 外缘一圈海蓝边（缩小后也要有 1.5px 以上）
+			var rim := exp(-pow((d - (BUBBLE_EDGE - 0.08)) / 0.08, 2.0))
+			col = col.lerp(BUBBLE_RIM, rim * 0.85)
+			var a := maxf(body_a, rim * 0.95)
+			# 左上一道斜的白高光（转 -40°的扁椭圆），右下一颗小亮点
+			var hx := x + 0.36
+			var hy := y + 0.38
+			var c := cos(deg_to_rad(40.0))
+			var s := sin(deg_to_rad(40.0))
+			var rx := hx * c + hy * s
+			var ry := -hx * s + hy * c
+			var hl := exp(-(pow(rx / 0.30, 2.0) + pow(ry / 0.14, 2.0)) * 2.0)
+			var dot := exp(-(pow(x - 0.40, 2.0) + pow(y - 0.40, 2.0)) / 0.010)
+			var white := clampf(hl + dot * 0.7, 0.0, 1.0)
+			col = col.lerp(Color.WHITE, white)
+			a = maxf(a, white * 0.95)
+			col.a = clampf(a * cover, 0.0, 1.0)
+			img.set_pixel(px, py, col)
+	return img
+
+
+static func _draw_pop_ring() -> Image:
+	var size := 48
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	for py in size:
+		for px in size:
+			var x := ((float(px) + 0.5) / size - 0.5) * 2.0
+			var y := ((float(py) + 0.5) / size - 0.5) * 2.0
+			var d := sqrt(x * x + y * y)
+			var ring := exp(-pow((d - 0.76) / 0.08, 2.0))
+			# 外沿白、内沿海蓝，放大淡掉时像一圈水波
+			var col := BUBBLE_RIM.lerp(Color.WHITE, smoothstep(0.66, 0.82, d))
+			col.a = clampf(ring, 0.0, 1.0) * (1.0 - smoothstep(0.90, 0.98, d))
+			img.set_pixel(px, py, col)
+	return img
 
 
 static func _draw_glint() -> Image:

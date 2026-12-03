@@ -269,6 +269,23 @@ async def _take_cards(conn, player_id: uuid.UUID, target: str, days: int, count:
     return left
 
 
+async def take_back(conn: asyncpg.Connection, player_id: uuid.UUID, target: str, days: int,
+                    count: int, kind: str) -> int:
+    """收回还在背包里的卡（通行证退款用，docs/赛季通行证设计.md 第十一节）。不够就收能收的，不拒。
+    返回实际收回了几张。流水记 kind（发放的反向记 grant、负数）。**必须在事务里。**"""
+    have = await conn.fetchval(
+        "select count from player_trial_cards where player_id = $1 and target = $2 and days = $3"
+        " for update", player_id, target, days)
+    taken = min(int(have or 0), int(count))
+    if taken <= 0:
+        return 0
+    await _take_cards(conn, player_id, target, days, taken)
+    await conn.execute(
+        "insert into trial_card_ops (op_id, player_id, kind, target, days, count_delta)"
+        " values ($1, $2, $3, $4, $5, $6)", uuid.uuid4(), player_id, kind, target, days, -taken)
+    return taken
+
+
 async def _count(conn, player_id: uuid.UUID, target: str, days: int) -> int:
     return int(await conn.fetchval(
         "select count from player_trial_cards where player_id = $1 and target = $2 and days = $3",

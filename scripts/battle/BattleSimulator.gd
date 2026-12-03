@@ -47,6 +47,7 @@ static func prepare_tutorial_state(kind: String) -> Dictionary:
 				f.shield = maxi(1, int(float(f.max_hp) * HUMAN_SHIELD_PCT))
 	_apply_opening_unit_skills(player, enemy, battle_log, state)
 	BattleSimTreasures._apply_opening_treasures(player, battle_log)
+	BattleSimTreasures._apply_time_compress_enemy_cooldown(player, enemy)
 	_snapshot_base_stats(player + enemy)
 	BattleSimTreasures.stamp_mother_counters(state)
 	return state
@@ -155,6 +156,10 @@ static func prepare_team_state(forced_team: int = -1) -> Dictionary:
 	# 教学的 prepare_tutorial_state 不会有这两个键，那边棋子的 lane 恒为 -1，分账自动跳过。
 	state["ally_slots"] = ally_slots.duplicate()
 	state["rival_slots"] = rival_slots.duplicate()
+	# 11.24 PVP 开场保护（含决赛，决赛在这里也是 kind == "pvp"）：头 2 秒所有人受伤 -50%。
+	# 打怪 / Boss 回合不开。结算见 DamageService.pvp_opening_guard_multiplier。
+	if kind == "pvp":
+		state["pvp_opening_guard"] = true
 	# (Formation Heal in 3v3) Total post-battle team HP regen per side, from each
 	# owner's treasures. Host-authoritative so every client applies the same amount.
 	state.team_heal_ally = _team_formation_heal_total(ally_ctx)
@@ -198,6 +203,8 @@ static func _finalize_team_opening(state: Dictionary) -> void:
 	_apply_opening_unit_skills(player, enemy, battle_log, state)
 	BattleSimTreasures._apply_opening_treasures(player, battle_log)
 	BattleSimTreasures._apply_opening_treasures(enemy, battle_log)
+	BattleSimTreasures._apply_time_compress_enemy_cooldown(player, enemy)
+	BattleSimTreasures._apply_time_compress_enemy_cooldown(enemy, player)
 	_snapshot_base_stats(player + enemy)
 	BattleSimTreasures.stamp_mother_counters(state)
 	constrain_battle_positions(state)
@@ -474,10 +481,10 @@ static func stamp_team_round_damages(replay_a: Dictionary, replay_b: Dictionary)
 	var b_draw := a_draw if kind == "pvp" else bool(rb.get("is_draw", false))
 	var a_wins := bool(ra.get("player_wins", false))
 	var b_wins := (not a_wins) if kind == "pvp" else bool(rb.get("player_wins", false))
-	if not a_wins and not a_draw:
-		heal_a *= 2
-	if not b_wins and not b_draw:
-		heal_b *= 2
+	# 11.26 用户定：法阵回春每位持有人 胜 / 平 +2、败 +3（原 +1 / +2）。
+	# team_heal_ally / team_heal_rival 记的是持有人数，这里换算成回血量。
+	heal_a *= FORMATION_HEAL_LOSS if (not a_wins and not a_draw) else FORMATION_HEAL_WIN
+	heal_b *= FORMATION_HEAL_LOSS if (not b_wins and not b_draw) else FORMATION_HEAL_WIN
 	var res_a: Dictionary = replay_a.get("result", {})
 	res_a["team_damage_self"] = dmg_a
 	res_a["team_damage_rival"] = dmg_b
@@ -497,6 +504,10 @@ static func _team_replay_self_damage(replay: Dictionary) -> int:
 		return 0
 	return maxi(1, int(r.get("enemy_alive", 1)))
 
+const FORMATION_HEAL_WIN := 2
+const FORMATION_HEAL_LOSS := 3
+
+# 返回持有法阵回春的人数；回血量在 stamp_team_round_damages 里按胜负换算。
 static func _team_formation_heal_total(ctx_list: Array) -> int:
 	var total := 0
 	for ctx in ctx_list:
@@ -551,6 +562,10 @@ static func _replay_capture_roster(state: Dictionary, roster: Dictionary) -> voi
 		# 不影响玩法身份。表现层（BattleRenderer）靠它给复活体罩「死灵气息」。
 		if f.has("phoenix_used"):
 			roster[uid]["phoenix_used"] = bool(f.get("phoenix_used", false))
+		# 11.28：镜像刺客分身的「血条满格值」（见 BattleSimSkills._skill_twin_strike）。只在分身上有，
+		# 同样不在 SIMULATION_ROSTER_FIELDS 白名单里，不改玩法身份；老服务器不带这个键时血条照旧。
+		if f.has("hp_bar_max"):
+			roster[uid]["hp_bar_max"] = int(f.get("hp_bar_max", 0))
 		# 10.31：攻击 / 防卫 4 件套的持有标记，给前端做斩杀线、开局护罩、闪避残光。
 		# 同凤凰的做法只在有套装时带键；roster 只有白名单字段进 simulation_sha256，不改玩法身份。
 		var sets: Array = []
@@ -1189,6 +1204,9 @@ static func _perform_attack(attacker: Dictionary, target: Dictionary, state: Dic
 		# 挂在 `_perform_attack` 而不是 `_apply_attack_statuses`：`balance_judge`
 		# 不改状态（没有 poison/burn 之类可挂的边沿），它改的是这一击的伤害。
 		_emit_sfx_proc(state, "balance_judge", attacker, target)
+	# 12.02 用户定：黄金重骑的 bonus_vs_higher_hp 普攻也加（冲锋那一下见 BattleSimSkills.gold_charge_damage）。
+	if str(d.get("skill_id", "")) == "gold_charge" and int(target.hp) > int(attacker.hp):
+		base *= 1.0 + float(d.get("bonus_vs_higher_hp", 0.0))
 	if str(d.get("skill_id", "")) == "blood_rampage":
 		base *= _blood_rampage_damage_multiplier(attacker, d)
 	if str(d.get("skill_id", "")) == "same_target_damage_stack" and str(attacker.get("linked_target_uid", "")) == str(target.get("uid", "")):
@@ -1271,6 +1289,11 @@ static func _perform_attack(attacker: Dictionary, target: Dictionary, state: Dic
 		else:
 			attacker.linked_target_uid = str(target.get("uid", ""))
 			attacker.skill_stacks = 1
+		# 11.28 用户定：痛苦凝视叠到 aspd_down_at_stacks 层（4 层）起，每次普攻给目标挂减攻速。
+		# 用现成的 slow 状态（不减移速），每一击刷新；换目标后层数归 1，旧目标身上的自然到期。
+		var gaze_aspd_down := float(d.get("aspd_down_pct", 0.0))
+		if gaze_aspd_down > 0.0 and int(attacker.skill_stacks) >= int(d.get("aspd_down_at_stacks", 4)) and bool(target.get("alive", false)):
+			StatusEffectService.add_status(target, "slow", float(d.get("aspd_down_sec", 2.0)), {"attack_speed_pct": gaze_aspd_down, "move_pct": 0.0})
 	# 9.30 修复：羁绊文案是「**神族单位**造成伤害时回复实际伤害 20% 生命」
 	# （SynergyPanel.gd:154 神3·吸血），但这里原来只取了队伍羁绊 `syn` 就直接
 	# 给**任何攻击者**回血 ⇒ 队伍凑够 3 神后，非神族棋子（含佣兵）普攻也吸血
@@ -1630,7 +1653,8 @@ static func _tick_skills(casters: Array, opponents: Array, state: Dictionary) ->
 				if BattleSimSkills._skill_ally_meteor(caster, opponents, d):
 					caster.skill_ready = float(state.elapsed) + float(d.get("skill_cd", 12.0))
 		var new_ready := float(caster.get("skill_ready", old_ready))
-		if new_ready > float(state.elapsed) and float(caster.get("skill_cd_multiplier", 1.0)) < 1.0:
+		# 倍率 < 1 是自己的时空压缩；> 1 是对面的时空压缩给加长的（11.29）。
+		if new_ready > float(state.elapsed) and not is_equal_approx(float(caster.get("skill_cd_multiplier", 1.0)), 1.0):
 			caster.skill_ready = float(state.elapsed) + (new_ready - float(state.elapsed)) * float(caster.skill_cd_multiplier)
 		if float(caster.get("skill_ready", old_ready)) != old_ready and _skill_cast_should_shake(caster):
 			_add_visual_event(state, "skill_shake", caster, 9.0 if bool(d.get("is_boss", false)) or d.has("series") else 6.5, 0.22)

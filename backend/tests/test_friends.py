@@ -491,6 +491,172 @@ def test_presence_has_no_public_tier() -> None:
     assert "public" not in presence.VISIBILITIES
 
 
+# --- 设置页「在线显示」开关（2026-11-29）----------------------------------------
+#
+# 用户定：开关在设置页、默认开；关掉后好友看到你离线，**不能邀请你组队、不能申请加入你**；
+# 你自己照样能申请加入别人。服务端原有的隐身（presence_visibility='nobody'）这次第一次有了
+# 界面，补的是三处缺口：切换时推给好友、组队邀请与申请加入把隐身当离线。
+
+
+def _vis_row(before: str | None, after: str, *, room_before: str | None = "friends",
+             room_after: str = "friends", seen_ago: float | None = 1,
+             room_id: int | None = 777, in_match: bool = False,
+             friend_code: str | None = "ABCD1234") -> dict:
+    """_SET_VISIBILITY 返回的那一行。before 为 None = 这人还没有 presence 行。"""
+    return {
+        "friend_code": friend_code,
+        "prev_presence_visibility": before,
+        "prev_room_visibility": None if before is None else room_before,
+        "presence_visibility": after,
+        "room_visibility": room_after,
+        "last_seen_at": None if seen_ago is None else _ago(seen_ago),
+        "room_id": room_id,
+        "in_match": in_match,
+    }
+
+
+def test_toggle_unchanged_does_not_push() -> None:
+    """重复保存同一个值不该扇出（同 should_notify 的底线：不能把事件变成轮询）。"""
+    assert presence.visibility_change_payload(_vis_row("friends", "friends")) is None
+    assert presence.visibility_change_payload(_vis_row("nobody", "nobody")) is None
+    # 没有 presence 行时默认就是 friends —— 存一次默认值不算变化。
+    assert presence.visibility_change_payload(_vis_row(None, "friends")) is None
+
+
+def test_turning_off_pushes_offline_without_room() -> None:
+    """关掉：好友马上看到你离线，房间号、对局中一个都不带。"""
+    payload = presence.visibility_change_payload(_vis_row("friends", "nobody", in_match=True))
+    assert payload == {"t": presence.PRESENCE_EVENT, "friend_code": "ABCD1234",
+                       "online": False, "room_id": None, "in_match": False}
+    # 从没心跳过的人第一次就设成隐身，同样推一条离线（好友那边要是有缓存也会刷掉）。
+    first = presence.visibility_change_payload(_vis_row(None, "nobody"))
+    assert first is not None and first["online"] is False
+
+
+def test_turning_back_on_pushes_online_with_the_room() -> None:
+    """再打开：你一直在发心跳、不算「刚上线」，心跳那条路不会推 —— 必须这里推。"""
+    payload = presence.visibility_change_payload(_vis_row("nobody", "friends", in_match=True))
+    assert payload == {"t": presence.PRESENCE_EVENT, "friend_code": "ABCD1234",
+                       "online": True, "room_id": 777, "in_match": True}
+
+
+def test_turning_back_on_respects_room_visibility_and_ttl() -> None:
+    """推送和拉取同口径：房间开关关着就不带房间 / 对局中；心跳过期就算离线。"""
+    hidden_room = presence.visibility_change_payload(
+        _vis_row("nobody", "friends", room_before="nobody", room_after="nobody", in_match=True))
+    assert hidden_room["online"] is True
+    assert hidden_room["room_id"] is None and hidden_room["in_match"] is False
+    stale = friends.PRESENCE_TTL.total_seconds() + 1
+    gone = presence.visibility_change_payload(_vis_row("nobody", "friends", seen_ago=stale))
+    assert gone["online"] is False and gone["room_id"] is None
+
+
+def test_hidden_player_changing_only_the_room_switch_does_not_push() -> None:
+    """一直隐身、只改了房间开关：对好友来说你一直是离线，没有可通知的。"""
+    row = _vis_row("nobody", "nobody", room_before="friends", room_after="nobody")
+    assert presence.visibility_change_payload(row) is None
+
+
+def test_toggle_without_friend_code_does_not_push() -> None:
+    """好友码拿不到（并发注销）只是不推，客户端按好友码认人，没码推了也没用。"""
+    assert presence.visibility_change_payload(_vis_row("friends", "nobody", friend_code=None)) is None
+
+
+def test_set_visibility_pushes_to_friends(monkeypatch) -> None:
+    """接线：开关真写进去之后，推送要真的发到好友手上，而且接口返回的是新值。"""
+    row = _vis_row("friends", "nobody")
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        async def fetchrow(self, sql, *args):
+            self.calls.append((sql, args))
+            return row
+
+    conn = _Conn()
+
+    class _Pool:
+        def acquire(self):
+            class _Ctx:
+                async def __aenter__(self):
+                    return conn
+
+                async def __aexit__(self, *_exc):
+                    return False
+
+            return _Ctx()
+
+    monkeypatch.setattr(presence.db, "pool", lambda: _Pool())
+    hub = _FakeHub()
+    watchers = [uuid.UUID(int=2), uuid.UUID(int=3)]
+    _wire_push(monkeypatch, hub, watchers)
+
+    async def _run() -> dict:
+        result = await presence.set_visibility(uuid.UUID(int=1), "nobody", "friends")
+        await _drain_push()
+        return result
+
+    result = asyncio.run(_run())
+    assert result == {"presence_visibility": "nobody", "room_visibility": "friends"}
+    assert conn.calls[0][0] is presence._SET_VISIBILITY
+    assert [pid for pid, _ in hub.sent] == watchers
+    assert all(p["online"] is False for _, p in hub.sent)
+
+
+def test_set_visibility_only_overwrites_the_two_switches() -> None:
+    """开关那条 upsert 不许碰心跳的列（反过来那条 _HEARTBEAT 也不碰开关）。
+
+    碰了 last_seen_at 的话，一个已经掉线的人在设置页点一下就会「复活」30 秒。
+    """
+    update = presence._SET_VISIBILITY.split("do update", 1)[1].split("returning", 1)[0]
+    assert "presence_visibility = excluded.presence_visibility" in update
+    assert "room_visibility     = excluded.room_visibility" in update
+    for column in ("last_seen_at", "room_id", "in_match"):
+        assert column not in update, "开关的 upsert 改了心跳的列：%s" % column
+
+
+class _ConnectedHub:
+    def __init__(self, online: set[uuid.UUID]) -> None:
+        self.online = online
+
+    def is_online(self, player_id: uuid.UUID) -> bool:
+        return player_id in self.online
+
+
+def test_appears_online_needs_connection_and_visibility(monkeypatch) -> None:
+    """组队邀请 / 申请加入用的判据：连着 **且** 没关在线显示。"""
+    visible, hidden, gone = uuid.UUID(int=1), uuid.UUID(int=2), uuid.UUID(int=3)
+    monkeypatch.setattr(presence, "_hub", lambda: _ConnectedHub({visible, hidden}))
+    looked_up: list[uuid.UUID] = []
+
+    async def _visibility(player_id):
+        looked_up.append(player_id)
+        return {"presence_visibility": "nobody" if player_id == hidden else "friends",
+                "room_visibility": "friends"}
+
+    monkeypatch.setattr(presence, "get_visibility", _visibility)
+    assert asyncio.run(presence.appears_online(visible)) is True
+    assert asyncio.run(presence.appears_online(hidden)) is False
+    assert asyncio.run(presence.appears_online(gone)) is False
+    assert gone not in looked_up, "真离线的人不用再查库"
+
+
+def test_invite_paths_use_appears_online() -> None:
+    """组队邀请、申请加入两条路都必须走 appears_online，不能退回只看连接。
+
+    退回 `realtime.hub().is_online(...)` 不会报错，只是隐身的人又能被邀请了 ——
+    而且「隐身 = 成功、离线 = 不在线」这个差别就是一个探测器。
+    """
+    from app.routes import join_requests as join_routes
+    from app.routes import party as party_routes
+
+    for fn in (party_routes.invite, join_routes.request_join):
+        src = inspect.getsource(fn)
+        assert "presence.appears_online(target.player_id)" in src, fn.__qualname__
+        assert "hub().is_online(target" not in src, fn.__qualname__
+
+
 # --- 产品决策被钉在结构上 -----------------------------------------------------
 
 
@@ -856,6 +1022,7 @@ def test_schema_check_prepares_the_statements_actually_in_use() -> None:
     registry = dict(schema_check._PREPARED)
     assert registry["friends._LIST_FRIENDS"] is friends._LIST_FRIENDS
     assert registry["presence._HEARTBEAT"] is presence._HEARTBEAT
+    assert registry["presence._SET_VISIBILITY"] is presence._SET_VISIBILITY
 
 
 def test_schema_check_covers_the_column_that_broke_production() -> None:

@@ -344,7 +344,7 @@
                       "cost":  30,
                       "hp":  1080,
                       "atk":  55,
-                      "def":  7,
+                      "def":  10,
                       "mres":  13,
                       "attack_speed":  0.92,
                       "range":  1,
@@ -382,6 +382,9 @@
                       "skill_id":  "same_target_damage_stack",
                       "stack_damage":  0.15,
                       "max_stacks":  4,
+                      "aspd_down_at_stacks":  4,
+                      "aspd_down_pct":  0.20,
+                      "aspd_down_sec":  2.0,
                       "model":  "res://assets/models/units/dark_refined/dark_queen/dark_queen_refined.tscn",
                       "model_visual_scale":  1,
                       "model_base_yaw":  180,
@@ -392,7 +395,7 @@
                       "model_in_place_actions": ["idle"],
                       "star4":  {
                           "def_down_pct":  0.25,
-                          "damage_atk_pct":  4.6
+                          "damage_atk_pct":  4.2
                       },
                       "name":  "偷袭者",
                       "race":  "dark",
@@ -400,7 +403,7 @@
                       "tier":  2,
                       "cost":  30,
                       "hp":  780,
-                      "atk":  88,
+                      "atk":  80,
                       "def":  6,
                       "mres":  6,
                       "attack_speed":  1.35,
@@ -409,11 +412,11 @@
                       "crit":  0.12,
                       "crit_dmg":  1.6,
                       "skill_id":  "blink_low_def_backline",
-                      "damage_atk_pct":  2.3,
+                      "damage_atk_pct":  2.1,
                       "skill_global":  true,
                       "recast_on_target_death":  true,
                       "opening_delay":  2.0,
-                      "chant_sec":  0.5,
+                      "chant_sec":  0.9,
                       "model":  "res://assets/models/units/dark_refined/dark_scythe/dark_scythe_refined.tscn",
                       "model_visual_scale":  1,
                       "model_base_yaw":  180,
@@ -606,7 +609,7 @@
                       "id":  "undead_spike",
                       "star4":  {
                           "duration":  8,
-                          "def_down_pct":  0.60
+                          "def_down_pct":  0.70
                       },
                       "name":  "刺灵",
                       "race":  "undead",

@@ -31,7 +31,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from app import db, iap, iap_apple, iap_google, iap_steam, players, steam
+from app import db, iap, iap_apple, iap_google, iap_steam, players, season_pass, steam
 from app.config import get_settings
 from app.jwt_verify import Claims
 from app.rate_limit import RateLimited, SlidingWindowLimiter
@@ -59,6 +59,14 @@ _STATUS_BY_CODE = {
     "steam_not_linked": 403,
     "iap_closed": 503,
     "steam_init_failed": 502,
+    # 通行证商品建单前的资格（season_pass.check_purchase）。409 = 「现在不能买这个」，客户端照 detail 显示。
+    "pass_inactive": 409,
+    "pass_sale_closed": 409,
+    "pass_tier_owned": 409,
+    "pass_need_vip": 409,
+    "pass_use_upgrade": 409,
+    "pass_bad_kind": 400,
+    "pass_unavailable": 503,
 }
 
 
@@ -116,6 +124,28 @@ class OrderOut(BaseModel):
     steam_order_no: int = 0
     # 只有 Steam 浏览器付款：要打开的 Steam 确认页。重试拿回原单时是空串（Steam 只在下单那一次给）。
     steam_url: str = ""
+    # 通行证商品的单（docs/赛季通行证设计.md 第十一节）。pass_tier = 开成了什么（1 VIP / 2 豪华）；
+    # 入了账但 pass_tier 是 0 = 没开成，给了等值钻石（credited 就是那个钻石数）。
+    pass_order: bool = False
+    pass_tier: int = 0
+
+
+class PassProduct(BaseModel):
+    id: str
+    pass_kind: str          # vip / deluxe / upgrade
+    fallback_diamond: int   # 开不成时给的等值钻石
+    steam_charge: dict[str, str | int] = {}
+
+
+class PassCatalogResponse(BaseModel):
+    open: bool              # 这个平台收不收新单
+    on_sale: bool           # 这季现在卖不卖（最后两天停卖）
+    reason: str             # 不能买时说为什么（给玩家看）
+    season: int
+    tier: int               # 现在的档位
+    bonus_levels: int = 0   # 豪华 / 升级立即送几级
+    products: list[PassProduct]
+    steam_wallet_currency: str = ""
 
 
 class GoogleConfirmBody(BaseModel):
@@ -190,6 +220,8 @@ def _out(outcome: iap.Outcome, steam_url: str = "") -> OrderOut:
         app_account_token=str(order.order_id) if order.platform == "apple" else "",
         steam_order_no=order.order_no if order.platform == "steam" else 0,
         steam_url=steam_url,
+        pass_order=order.pass_season is not None,
+        pass_tier=int(order.pass_tier or 0),
     )
 
 
@@ -261,6 +293,40 @@ async def catalog(
                                  steam_charge=steam_charge(item))
                   for item, first in shelf.products],
         diamond=shelf.wallet.diamond, coin=shelf.wallet.coin, debt=shelf.wallet.diamond_debt,
+        steam_wallet_currency=wallet_currency,
+    )
+
+
+@router.get("/pass-catalog", response_model=PassCatalogResponse)
+async def pass_catalog(
+    claims: Annotated[Claims, Depends(current_claims)],
+    platform: Annotated[Literal["google", "apple", "steam"], Query()],
+    authorization: Annotated[str, Header()],
+) -> PassCatalogResponse:
+    """通行证购买窗口：这个人现在能买哪几个（VIP / 豪华 / 升级），同 /catalog 的价格规则。"""
+    me = await _me(claims)
+    try:
+        shelf = await _run(iap.pass_shelf(me.player_id, platform))
+    except season_pass.PassUnavailable as exc:
+        log.error("%s", exc)
+        raise _http(503, "pass_unavailable", "通行证暂时打不开，请稍后再试") from None
+    wallet_currency = ""
+    if platform == "steam" and shelf.open and shelf.products:
+        wallet_currency = await _steam_wallet_currency(authorization)
+
+    def steam_charge(item: iap.Product) -> dict[str, str | int]:
+        if platform != "steam":
+            return {}
+        currency, amount = iap_steam.pick_price(item, wallet_currency or "MYR")
+        return {"currency": currency, "amount": amount}
+
+    offers = shelf.offers
+    return PassCatalogResponse(
+        open=shelf.open, on_sale=bool(offers.get("on_sale")), reason=str(offers.get("reason", "")),
+        season=int(offers.get("season", 0)), tier=int(offers.get("tier", 0)),
+        bonus_levels=int(offers.get("bonus_levels", 0)),
+        products=[PassProduct(id=item.id, pass_kind=str(item.pass_kind), fallback_diamond=item.diamond,
+                              steam_charge=steam_charge(item)) for item in shelf.products],
         steam_wallet_currency=wallet_currency,
     )
 

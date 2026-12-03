@@ -269,6 +269,42 @@ static func _clean(raw: Dictionary) -> Dictionary:
 	# 棋盘皮肤（11-18）。可选字段，不在 MAX_TEXT 里：旧账号服务器的名片没有它。
 	out["skin"] = clean_skin_id(raw.get("skin", ""))
 	out["ai"] = _clean_ai_seats(raw.get("ai", []))
+	# 聊天表情（2026-11-30）。可选字段：旧账号服务器的名片没有它 → 空数组 → 房间里一个都发不了。
+	out["stickers"] = _clean_stickers(raw.get("stickers", []))
+	return out
+
+
+# --- 聊天表情（2026-11-30，backend/app/stickers.py）-----------------------------------
+#
+# 名片上带的是**这个人能用的表情 id**（免费的 + 解锁了的）。战斗服务器查不了归属表，
+# 房间 / 对局里发表情只认这一份（NetworkService._rpc_team_chat_sticker_submit）。
+# 与账号服务器的 stickers.MAX_CARD_STICKERS 一致（backend/tests/test_stickers.py 钉着）。
+const MAX_CARD_STICKERS := 64
+
+static func _clean_stickers(raw: Variant) -> Array[int]:
+	var out: Array[int] = []
+	if typeof(raw) != TYPE_ARRAY:
+		return out
+	for value in raw:
+		# JSON 里的数字解析出来是 float；整数值才收，1.5 / "2" / true 一律丢。
+		if typeof(value) not in [TYPE_INT, TYPE_FLOAT] or float(value) != floorf(float(value)):
+			continue
+		var sticker_id := int(value)
+		if sticker_id <= 0 or out.has(sticker_id):
+			continue
+		out.append(sticker_id)
+		if out.size() >= MAX_CARD_STICKERS:
+			break
+	return out
+
+
+# 这张名片的主人能发哪些表情。空 = 一个都不能（旧名片 / 清单读不到）。
+static func stickers_of(card: Dictionary) -> Array[int]:
+	var out: Array[int] = []
+	var value: Variant = card.get("stickers", [])
+	if typeof(value) == TYPE_ARRAY:
+		for sticker_id in value:
+			out.append(int(sticker_id))
 	return out
 
 

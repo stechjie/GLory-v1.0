@@ -7,6 +7,8 @@ extends Node
 const SHOP := preload("res://scenes/menu/ShopScreen.gd")
 const DIAMOND_STORE := preload("res://scenes/menu/DiamondStoreDialog.gd")
 const PET_DRAW := preload("res://scenes/menu/PetDrawDialog.gd")
+const BOARD_PREVIEW := preload("res://scenes/menu/SkinBoardPreview.gd")
+const WISH := preload("res://scenes/menu/SkinWishDialog.gd")
 const BAG := preload("res://scenes/menu/BagScreen.gd")
 const RACE_TRIAL := preload("res://ui/components/RaceTrialDialog.gd")
 const MAIL := preload("res://scenes/menu/MailScreen.tscn")
@@ -31,8 +33,11 @@ func _ready() -> void:
 	await _capture_shop_frames()
 	await _capture_shop_diamonds()
 	await _capture_pet_draw()
-	await _capture_shop_event()
 	await _capture_shop_appearance()
+	await _capture_wish_dialog()
+	await _capture_skin_preview("prep_skin_sakura")
+	await _capture_skin_preview("prep_skin_nightwisp")
+	await _capture_skin_preview("prep_skin_ice")
 	await _capture_bag_trials()
 	await _capture_bag_empty_tab()
 	await _capture_race_trial_dialog()
@@ -47,7 +52,9 @@ func _capture_shop() -> void:
 	shop.set("_loading", false)
 	shop.set("_diamond", 500)
 	shop.set("_coin", 1250)
-	shop.set("_owned", {"pet_mushroom": true})
+	# 2026-11-29：宠物页列出全部六只 —— 蘑菇（金币，使用中）、老虎（召唤得的，可使用）、
+	# 猫 / 兔子（金币可买）、松鼠 / 猴子（「去召唤」）。
+	shop.set("_owned", {"pet_mushroom": true, "pet_tiger": true})
 	shop.set("_items", [
 		{"id": "shop_pet_mushroom", "kind": "pet", "grants": "pet_mushroom",
 			"currency": "coin", "price": 500, "name": "蘑菇", "name_en": "Mushroom"},
@@ -107,15 +114,69 @@ func _capture_pet_draw() -> void:
 	_clear_screen()
 
 
-func _capture_shop_event() -> void:
-	var shop := _fixture_shop_special("seven_day")
-	_show(shop)
-	await _settle_and_shot("shop_seven_day_1280")
+# 七日登录 2026-11-29 搬去「新闻 / 活动」页的活动页签，截图在 tools/announcement_ui_capture.gd。
+
+# 樱花祈愿弹窗：看左边皮肤图案右下角的「进入棋盘预览」。没登录，进度拉不到，显示「—」。
+func _capture_wish_dialog() -> void:
+	var wish: Control = WISH.new()
+	wish.set("skin_id", "prep_skin_sakura")
+	_show(wish)
+	await _settle_and_shot("wish_sakura_dialog_1280")
 	_clear_screen()
 
 
+# 棋盘预览：照真机的层级搭（商城页 -> 里面开祈愿弹窗 -> 点皮肤图案），不单独摆预览 ——
+# 12-02 第一版单独摆时截图好好的，实机却被商城页和弹窗的 2D 整片盖住 3D 棋盘，就是因为截图没走这条层级。
+# 刚进来一张、开商店一张、点刷新演到一半一张。
+func _capture_skin_preview(skin_id: String) -> void:
+	var short := skin_id.trim_prefix("prep_skin_")
+	var page := _fixture_shop_special("prep_skin")
+	_show(page)
+	var wish: Control = WISH.new()
+	wish.set("skin_id", skin_id)
+	page.add_child(wish)
+	for _i in 3:
+		await get_tree().process_frame
+	wish.call("_show_preview")
+	var preview: Control = null
+	for child in get_children():
+		if child.get_script() == BOARD_PREVIEW:
+			preview = child
+	if preview == null:
+		push_error("board preview did not open for %s" % skin_id)
+		_clear_screen()
+		return
+	# 建 3D 棋盘：等载入遮罩收起
+	for _i in 600:
+		var cover := preview.find_child("LoadingCover", true, false) as Control
+		if cover != null and not cover.visible:
+			break
+		await get_tree().process_frame
+	await _settle_and_shot("board_preview_%s_1280" % short)
+	var prep: Control = preview.get("_prep")
+	var shop: Variant = prep.get("_shop") if prep != null else null
+	if shop != null:
+		shop.toggle_picker()
+		await _settle_and_shot("board_preview_%s_shop_1280" % short)
+		prep.call("_on_refresh_shop_control_pressed")
+		# 刷新特效整段 0.5 秒：0.2 秒时正好化到一半
+		await get_tree().create_timer(0.2).timeout
+		await RenderingServer.frame_post_draw
+		var path := "%s/board_preview_%s_refresh_1280.png" % [OUT_DIR, short]
+		get_viewport().get_texture().get_image().save_png(path)
+		print("CAPTURED %s" % path)
+		await get_tree().create_timer(0.8).timeout
+	# 清掉商城页：预览跟着退（SkinBoardPreview._on_hidden_page_gone），GameState 放回去
+	_clear_screen()
+	for _i in 3:
+		await get_tree().process_frame
+
+# 外观页：四张棋盘皮肤（默认使用中、樱花已拥有、夜荧光「去祈愿」、冰雪「去活动」）+ 右边祈愿入口。
 func _capture_shop_appearance() -> void:
 	var shop := _fixture_shop_special("prep_skin")
+	shop.set("_owned", {"prep_skin_sakura": true})
+	shop.set("_wish_states", {"prep_skin_sakura": {"shards": 10, "draws": 7, "owned": true},
+		"prep_skin_nightwisp": {"shards": 3, "draws": 4, "owned": false}})
 	_show(shop)
 	await _settle_and_shot("shop_appearance_1280")
 	_clear_screen()
@@ -134,17 +195,7 @@ func _fixture_shop_special(category: String) -> Control:
 		"currency": "coin", "price": 500, "name": "猫", "name_en": "Cat"},
 		{"id": "shop_pet_rabbit", "kind": "pet", "grants": "pet_rabbit",
 		"currency": "coin", "price": 500, "name": "兔子", "name_en": "Rabbit"}])
-	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(
-		"res://data/seven_day_login.json"))
-	var rewards: Array = (raw as Dictionary).get("rewards", [])
-	# 10.01：claimed_days 必须写成 **float**。真实链路是
-	# AccountManager.fetch_seven_day_login() -> JSON.parse_string()，Godot 把 JSON
-	# 数字一律解析成 float；而 Godot 4 的 `int in Array` 是类型严格比较，恒为 false。
-	# 原来这里写 [1, 2, 3]（int）正好绕开了那个 bug —— 截图永远是「正确」的，
-	# 于是没人发现线上领过的天数一直显示「未解锁」。夹具要跟线上同型。
-	shop.set("_login_state", {"current_day": 4, "claimed_days": [1.0, 2.0, 3.0],
-		"claimable_today": true, "completed": false, "ice_skin_progress": 3,
-		"rewards": rewards})
+	# 七日登录的夹具（claimed_days 必须是 float 那条）跟着面板搬去了 tools/announcement_ui_capture.gd。
 	return shop
 
 

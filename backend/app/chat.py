@@ -69,6 +69,12 @@ PARTY_INVITE_KIND = "party_invite"
 #   - 不给「语音 + 任意文字」留口子。真要做那是另一次迁移，而不是让 body 变成夹带通道
 VOICE_KIND = "voice"
 
+# 聊天表情（2026-11-30，app/stickers.py）。payload 是 {"sticker_id": <int>}，body 由服务端写成
+# 「[表情：赞]」—— 理由同上面的语音：旧版本的包看得懂，而且不给「表情 + 任意文字」留口子。
+# 🔴 与客户端 scripts/multiplayer/StickerCatalog.gd 的 KIND、database/048 的 check 约束一致
+# （tools/chat_check.gd 与 tests/test_chat_kind_migration_stdlib.py 钉着）。
+STICKER_KIND = "sticker"
+
 
 class ChatRejected(RuntimeError):
     """业务规则拒绝。code 是稳定标识，message 给玩家看。"""

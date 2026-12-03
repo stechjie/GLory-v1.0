@@ -841,6 +841,10 @@ static func opening_skill_cooldown(fighter: Dictionary) -> float:
 		return 0.0
 	var d: Dictionary = fighter.get("def", {})
 	var sid := str(d.get("skill_id", ""))
+	# 11.24 用户定：数据里写了 first_cast_sec 的，开场等这么久就放第一发，之后才按 skill_cd 走
+	# （目前是几只佣兵：冷却 8~10 秒但第 3~6 秒就要出手）。没写的照旧等满一次冷却。
+	if d.has("first_cast_sec"):
+		return maxf(0.0, float(d.get("first_cast_sec", 0.0)))
 	var default_cd := float(ACTIVE_SKILL_DEFAULT_CD[sid])
 	if sid == "shell_guard":
 		return default_cd
@@ -1446,9 +1450,13 @@ static func _add_open_pct(f: Dictionary, key: String, pct: float) -> void:
 		f["money_set_hp_multiplier"] = (1.0 + hp_sum) / maxf(0.01, 1.0 + hp_sum - money)
 
 
+const DEFENSE_SET_FLAT_DEF := 30
+
+
 static func _apply_defense_set_bonus(f: Dictionary) -> void:
 	_add_open_pct(f, "max_hp", 0.30)
-	_add_open_pct(f, "defense", 0.30)
+	# 11.29 用户定：防御 +30% → 固定 +30。棋子防御普遍低，乘 30% 几乎加不出东西。
+	f.defense = int(f.get("defense", 0)) + DEFENSE_SET_FLAT_DEF
 	f.dodge = DamageService.stack_dodge(float(f.get("dodge", 0.0)), 0.15)
 
 
@@ -1693,6 +1701,10 @@ static func _heal_unit(unit: Dictionary, amount: int) -> void:
 	var final_amount := maxi(0, int(round(float(amount) * BattleFrenzy.healing_multiplier(DamageService.current_battle_elapsed()))))
 	if unit.statuses.has("heal_reduction"):
 		final_amount = maxi(0, int(round(float(final_amount) * maxf(0.0, 1.0 - float(unit.statuses.heal_reduction.get("pct", 0.0))))))
+	# 11.26 控制 4 件套：被套装持有者控制住的单位，控制期间受到的治疗 -30%。
+	var control_antiheal := StatusEffectService.control_set_antiheal(unit)
+	if control_antiheal > 0.0:
+		final_amount = maxi(0, int(round(float(final_amount) * (1.0 - control_antiheal))))
 	if StatusEffectService.has_status(unit, "poison"):
 		var poison_antiheal := float(unit.statuses.poison.get("antiheal_pct", 0.0))
 		var opposite := "enemy" if str(unit.get("team", "")) == "player" else "player"
@@ -1715,7 +1727,7 @@ static func _heal_unit(unit: Dictionary, amount: int) -> void:
 
 # ---------------------------------------------------------------------------
 # 9.24 羁绊改版共用：开战基础属性快照。
-# 人7（每死一个 +20%）与暗7（每下 ±3.3%/3.3%）都按「开战时」的数值算增量，不复利、
+# 人7（每死一个 +20%）与暗7（每下 ±3%/3%）都按「开战时」的数值算增量，不复利、
 # 也不会被战斗中其它加减益污染。快照在 prepare_*_state 末尾（开场宝藏之后）拍；
 # 战斗中途才出现的单位（复活体 / 克隆 / 寄生体）在第一次用到时补拍。
 static func _snapshot_base_stats(fighters: Array) -> void:

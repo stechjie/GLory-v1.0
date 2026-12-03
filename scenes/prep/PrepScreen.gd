@@ -8,7 +8,24 @@ var _early_round_start := false
 # 但**这一页自己会做的事一件都不做**：不采集萝卜、不摇商店、不写存档、不倒计时自动上阵、
 # 不交棋盘、不进战斗流程。点按全部被一层透明遮罩吃掉（商店 / 拖拽 / 出售都在它下面）。
 # 由 Main 在 add_child 之前设好。
+#
+# 皮肤预览（12-02，skin_preview_id 非空，定义在 PrepUI；宿主 scenes/menu/SkinBoardPreview.gd）也走这条只读路径，
+# 区别只有三处：棋盘用预览的那张皮肤；遮罩在「商店」按钮和「刷新」按钮上开洞（只有这两样能点）；
+# 不换背景音乐。GameState 由宿主摆演示数据、退出时还原。
 var spectator_view := false
+
+
+# 皮肤预览的遮罩：整屏吃点击，只在 holes 里的控件上让开（_has_point 返回 false，点击落到下面的按钮上）。
+# 被盖住的控件看得见、点不动；holes 里的控件藏起来时洞也跟着没。
+class PreviewInputShield extends Control:
+	var holes: Array[Control] = []
+
+	func _has_point(point: Vector2) -> bool:
+		var at := get_global_transform() * point
+		for hole in holes:
+			if is_instance_valid(hole) and hole.is_visible_in_tree() and hole.get_global_rect().has_point(at):
+				return false
+		return true
 
 const BattleReplayUtil = preload("res://scripts/battle/BattleReplayUtil.gd")
 const BattleSim = preload("res://scripts/battle/BattleSimulator.gd")
@@ -66,6 +83,9 @@ func _ready() -> void:
 	if spectator_view:
 		await _ready_spectator()
 		return
+	# 11-26：自己的摆放界面一律从自己的皮肤开始建。上一页看队友棋盘时设的 view_id 正常在
+	# _exit_tree 里就清了，这里再兜底一次 —— 漏清的话这一整回合自己的棋盘都会顶着队友的皮肤。
+	PrepSkin.view_id = ""
 	# 回合采集是备战入口的幂等结算点。动画和面板重建不会再次发放。
 	#
 	# 「谁负责发放」必须与本作其余萝卜动作用**同一条判据**：只有「联机且不是房主」
@@ -194,13 +214,35 @@ func _ready() -> void:
 # 那几样是纯显示；其余每一行都会改 GameState、写盘或者发网络请求。
 func _ready_spectator() -> void:
 	_board_hud.setup_cell_styles()
+	# 11-26：棋盘用被观战那个人的皮肤（AI 是它这一局的随机皮肤），不是观战者自己的。
+	# 观战换座位会整页重建（Main._spectate_show_prep），所以建之前设一次就够；离开时 _exit_tree 清掉。
+	# 观战时 team_seat_profiles / team_seat_ai_skins 由观战状态喂（NetworkService 收观战入场那段）。
+	if skin_preview_id.is_empty():
+		PrepSkin.view_id = PrepSkin.seat_skin(NetworkService.team_seat_profiles, NetworkService.team_seat_ai_skins,
+			NetworkService.spectate_view_slot)
+	else:
+		# 皮肤预览：棋盘用预览的那张；商店要有货才看得出刷新（观战是故意清空的），本机摇一份演示的
+		PrepSkin.view_id = skin_preview_id
+		if GameState.shop_offers.is_empty() or (GameState.shop_offers[0] as Dictionary).is_empty():
+			_roll_local_shop()
 	await _build(startup_staged)
 	if not is_inside_tree():
 		return
-	_start_prep_music()
+	# 皮肤预览不换背景音乐：盖在祈愿弹窗上，关掉回去还是祈愿那首
+	if skin_preview_id.is_empty():
+		_start_prep_music()
 	_refresh_all()
-	var shield := Control.new()
-	shield.name = "SpectatorInputShield"
+	var shield: Control
+	if skin_preview_id.is_empty():
+		shield = Control.new()
+		shield.name = "SpectatorInputShield"
+	else:
+		var preview_shield := PreviewInputShield.new()
+		preview_shield.name = "SkinPreviewInputShield"
+		# 只有换皮肤的那两样能点：底部商店按钮（开商店看卷轴背景）、刷新（看刷新特效）。
+		# 商店开着时点商店外面会收起（_input 里那段，在 GUI 之前，遮罩挡不住也不用挡）。
+		preview_shield.holes = [_shop.open_button, _shop.refresh_button]
+		shield = preview_shield
 	shield.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	shield.mouse_filter = Control.MOUSE_FILTER_STOP
 	shield.z_index = 4000
@@ -261,6 +303,8 @@ func _exit_tree() -> void:
 	AsyncActionController.clear_for_owner(self, "prep_scene_exit")
 	if NetworkService.team_prep_boards_changed.is_connected(_on_teammate_board_changed):
 		NetworkService.team_prep_boards_changed.disconnect(_on_teammate_board_changed)
+	# 11-26：看队友棋盘 / 观战时设的「显示别人的皮肤」清回自己的，后台还没读完的皮肤图取回来（PrepUI.drop_view_skin）。
+	drop_view_skin()
 	# 聊天入口建在 PrepUI 层，但生命周期钩子只有这一层有。
 	_teardown_chat_entry()
 	_close_battle_loading_overlay()

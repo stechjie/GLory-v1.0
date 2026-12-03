@@ -245,6 +245,18 @@ async def grant(player_id: uuid.UUID, body: GrantBody, who: Writer) -> dict:
     return await admin.request_grant(who, body.kind, player_id, body.amount, body.reason, body.request_key)
 
 
+class SeasonPassBody(BaseModel):
+    # 1 = VIP，2 = 豪华（docs/赛季通行证设计.md 第七节）。
+    tier: Literal[1, 2]
+    reason: str = Field(max_length=200)
+    request_key: uuid.UUID
+
+
+@router.post("/admin/api/players/{player_id}/season-pass")
+async def season_pass_grant(player_id: uuid.UUID, body: SeasonPassBody, who: Writer) -> dict:
+    return await admin.request_season_pass(who, player_id, body.tier, body.reason, body.request_key)
+
+
 class TagBody(BaseModel):
     kind: Literal["staff", "qa", "loadtest"]
     note: str = Field(default="", max_length=200)

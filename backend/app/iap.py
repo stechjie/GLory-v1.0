@@ -27,6 +27,14 @@ credit() 里只有数据库语句。
 
 扣回这一单当初给的全部钻石（订单上的快照，不按目录重算）：先扣付费列，再扣赠送列，
 还不够的记欠账（shop.Wallet.diamond_debt）。抽到的宠物不收回。
+
+## 通行证商品（2026-12-01，docs/赛季通行证设计.md 第十一节）
+
+目录里带 pass 的那几行（VIP / 豪华 / VIP 升豪华）走同一套建单、核实、入账、退款，只是给的东西不同：
+  建单：先问 season_pass.check_purchase 这个人现在能不能买，能才建，订单记下赛季号。
+  入账：season_pass.apply_purchase 开通；开不成（赛季换了、已经是这一档）改给目录上的等值钻石（diamond）。
+  退款：开通了的 → season_pass.revoke_purchase 退档位、收回奖励；给了钻石的 → 照钻石单扣回。
+不参与首充双倍，不出现在钻石商店（shelf）里。
 """
 
 from __future__ import annotations
@@ -40,7 +48,7 @@ import pathlib
 import re
 import uuid
 
-from app import db, shop
+from app import db, season_pass, shop
 from app.config import get_settings
 
 log = logging.getLogger("glory.iap")
@@ -73,10 +81,20 @@ class IapRejected(RuntimeError):
 class Product:
     id: str            # diamond_pack_N，也是 Google / App Store 后台的商品编号
     tier: int          # Steam 下单的 itemid
-    diamond: int       # 基础量，进付费列
+    diamond: int       # 基础量，进付费列（通行证商品：开不成时给的等值钻石）
     bonus: int         # 平时加送，进赠送列
     enabled: bool
     steam_prices: dict[str, int]   # 币种 -> 最小货币单位
+    # 通行证商品：vip / deluxe / upgrade（season_pass.PASS_KINDS）；钻石档位是 None。
+    pass_kind: str | None = None
+
+    def steam_description(self) -> tuple[str, str]:
+        """Steam 确认窗口里写的（说明, 分类）。"""
+        if self.pass_kind:
+            names = {"vip": "Season Pass VIP", "deluxe": "Season Pass Deluxe",
+                     "upgrade": "Season Pass upgrade to Deluxe"}
+            return names.get(self.pass_kind, "Season Pass"), "Season Pass"
+        return "%d Diamonds" % self.diamond, "Diamonds"
 
 
 _catalog_cache: tuple[float, dict[str, Product]] | None = None
@@ -96,7 +114,14 @@ def _load(path: pathlib.Path) -> dict[str, Product]:
             bonus=int(raw.get("bonus", 0)),
             enabled=bool(raw.get("enabled", True)),
             steam_prices={str(k): int(v) for k, v in (raw.get("steam_prices") or {}).items()},
+            pass_kind=str(raw["pass"]) if raw.get("pass") is not None else None,
         )
+        if product.pass_kind is not None:
+            if product.pass_kind not in season_pass.PASS_KINDS:
+                raise ValueError("iap_products.json 的 %s 的 pass 只能是 %s" % (
+                    product.id, " / ".join(season_pass.PASS_KINDS)))
+            if product.bonus:
+                raise ValueError("iap_products.json 的 %s 是通行证商品，bonus 必须是 0" % product.id)
         if not _PRODUCT_ID_RE.match(product.id):
             raise ValueError("iap_products.json 的商品编号不合法：%r" % product.id)
         if product.id in out:
@@ -173,7 +198,8 @@ def steam_sandbox_ids() -> frozenset[str]:
 _ORDER_COLUMNS = (
     "order_id, order_no, player_id, client_order_id, platform, product_id, status, environment,"
     " external_id, purchase_token, steam_id, diamond_paid, diamond_free, first_bonus,"
-    " price_amount, price_currency, note, created_at, credited_at, consumed_at, refunded_at")
+    " price_amount, price_currency, note, created_at, credited_at, consumed_at, refunded_at,"
+    " pass_season, pass_tier_before, pass_tier, pass_bonus_xp")
 
 # 入账、取消前锁订单的那一条。拿出来做常量，启动自检（app/schema_check.py）原样 prepare 它。
 LOCK_ORDER = "select " + _ORDER_COLUMNS + " from iap_orders where order_id = $1 for update"
@@ -202,10 +228,17 @@ class Order:
     credited_at: dt.datetime | None
     consumed_at: dt.datetime | None
     refunded_at: dt.datetime | None
+    # 通行证商品（051）。钻石档位的单都是 None。pass_tier 为 None 而 pass_season 不为 None = 没开成、给了钻石。
+    pass_season: int | None = None
+    pass_tier_before: int | None = None
+    pass_tier: int | None = None
+    pass_bonus_xp: int | None = None
 
 
 def _order_of(row) -> Order:
-    return Order(**{field.name: row[field.name] for field in dataclasses.fields(Order)})
+    # 通行证那四列（051）用 get：查询里总是带着，但一些测试替身造的行没有，缺了就是 None（= 钻石单）。
+    return Order(**{field.name: row.get(field.name) if field.name.startswith("pass_") else row[field.name]
+                    for field in dataclasses.fields(Order)})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -261,14 +294,22 @@ async def create_order(
         raise IapRejected("unknown_product", "这个充值档位目前没有上架")
 
     async with db.pool().acquire() as conn:
+        pass_season = None
+        if item.pass_kind:
+            # 重试（同一个 client_order_id）直接拿回原单，不再问能不能买：可能正是这一单刚开成了 VIP。
+            again = await conn.fetchval(
+                "select 1 from iap_orders where player_id = $1 and client_order_id = $2",
+                player_id, client_order_id)
+            if again is None:
+                pass_season = await _pass_season_for(conn, player_id, item.pass_kind)
         row = await conn.fetchrow(
             "insert into iap_orders (order_id, player_id, client_order_id, platform, product_id,"
-            " steam_id, environment, price_amount, price_currency)"
-            " values ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+            " steam_id, environment, price_amount, price_currency, pass_season)"
+            " values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
             " on conflict (player_id, client_order_id) do nothing"
             " returning " + _ORDER_COLUMNS,
             uuid.uuid4(), player_id, client_order_id, platform, product_id,
-            steam_id, environment, price_amount, price_currency,
+            steam_id, environment, price_amount, price_currency, pass_season,
         )
         if row is not None:
             return _order_of(row), True
@@ -282,6 +323,17 @@ async def create_order(
                     player_id, client_order_id, existing.platform, existing.product_id, platform, product_id)
         raise IapRejected("order_conflict", "这个订单号已经用于另一个档位了")
     return existing, False
+
+
+async def _pass_season_for(conn, player_id: uuid.UUID, kind: str) -> int:
+    """通行证商品建单前：现在能不能买（这季有通行证、没到最后两天、档位对）。能 → 赛季号。"""
+    try:
+        return await season_pass.check_purchase(conn, player_id, kind)
+    except season_pass.PassRejected as exc:
+        raise IapRejected(exc.code, exc.message) from None
+    except season_pass.PassUnavailable as exc:
+        log.error("%s", exc)
+        raise IapRejected("pass_unavailable", "通行证暂时打不开，请稍后再试") from None
 
 
 async def read_order(player_id: uuid.UUID, order_id: uuid.UUID) -> Outcome:
@@ -420,33 +472,50 @@ async def credit(proof: Proof) -> Outcome:
                         order.order_id, SANDBOX, proof.external_id, proof.purchase_token)
                     log.info("测试单超过每日上限，不入账 order=%s player=%s", order.order_id, order.player_id)
                     return Outcome(_order_of(row), wallet)
+            granted: season_pass.Granted | None = None
+            if item.pass_kind:
+                # 通行证商品（模块开头最后一节）：开通；开不成给等值钻石。不参与首充。
+                first = False
+                granted = await season_pass.apply_purchase(
+                    conn, order.player_id, item.pass_kind, int(order.pass_season or 0),
+                    "iap#%d" % order.order_no)
+                paid, free = (0, 0) if granted is not None else (item.diamond, 0)
+                if granted is None:
+                    log.warning("通行证没开成，改给等值钻石 order=%s player=%s product=%s season=%s",
+                                order.order_id, order.player_id, item.id, order.pass_season)
+            elif proof.environment == SANDBOX:
                 # 测试单不占首充资格：只看，不插。TestFlight 上的人以后在 App Store 版真买时双倍还在。
                 first = await conn.fetchval(
                     "select 1 from iap_first_bonus where player_id = $1 and product_id = $2",
                     order.player_id, item.id) is None
                 paid, free = amounts(item, first)
-                changes, source = {"diamond_free": paid + free}, "iap_test"
-                credited_paid, credited_free = 0, paid + free
             else:
                 first = await conn.fetchval(
                     "insert into iap_first_bonus (player_id, product_id, order_id) values ($1, $2, $3)"
                     " on conflict do nothing returning 1",
                     order.player_id, item.id, order.order_id) is not None
                 paid, free = amounts(item, first)
-                changes = {"diamond_paid": paid, "diamond_free": free}
-                source = "iap"
+            if proof.environment == SANDBOX:
+                changes, source = {"diamond_free": paid + free}, "iap_test"
+                credited_paid, credited_free = 0, paid + free
+            else:
+                changes, source = {"diamond_paid": paid, "diamond_free": free}, "iap"
                 credited_paid, credited_free = paid, free
 
-            after = await shop._apply(conn, order.player_id, wallet,
-                                      {col: n for col, n in changes.items() if n}, source, order.order_id)
+            changes = {col: n for col, n in changes.items() if n}
+            after = await shop._apply(conn, order.player_id, wallet, changes, source, order.order_id) \
+                if changes else wallet
             row = await conn.fetchrow(
                 "update iap_orders set status = 'credited', environment = $2, external_id = $3,"
                 " purchase_token = coalesce($4, purchase_token), diamond_paid = $5, diamond_free = $6,"
                 " first_bonus = $7, price_amount = coalesce($8, price_amount),"
-                " price_currency = coalesce($9, price_currency), credited_at = now()"
+                " price_currency = coalesce($9, price_currency), credited_at = now(),"
+                " pass_tier_before = $10, pass_tier = $11, pass_bonus_xp = $12"
                 " where order_id = $1 returning " + _ORDER_COLUMNS,
                 order.order_id, proof.environment, proof.external_id, proof.purchase_token,
-                credited_paid, credited_free, first, proof.price_amount, proof.price_currency)
+                credited_paid, credited_free, first, proof.price_amount, proof.price_currency,
+                granted.before if granted else None, granted.after if granted else None,
+                granted.bonus_xp if granted else None)
 
     order = _order_of(row)
     log.info("充值入账 order=%s player=%s platform=%s product=%s env=%s paid=%d free=%d first=%s",
@@ -473,6 +542,18 @@ async def refund(platform: str, external_id: str, note: str) -> Outcome | None:
                 return Outcome(order, await shop.read_wallet_in(conn, order.player_id), replayed=True)
 
             wallet = await shop._lock_wallet(conn, order.player_id)
+            if order.pass_tier is not None:
+                # 通行证开成了的单：退档位、收回这一单带来的奖励（season_pass.revoke_purchase）。
+                taken = await season_pass.revoke_purchase(
+                    conn, order.player_id, int(order.pass_season or 0), int(order.pass_tier_before or 0),
+                    int(order.pass_bonus_xp or 0), "pass refund #%d %s" % (order.order_no, note))
+                after = await shop.read_wallet_in(conn, order.player_id)
+                row = await conn.fetchrow(
+                    "update iap_orders set status = 'refunded', refunded_at = now(), note = $2"
+                    " where order_id = $1 returning " + _ORDER_COLUMNS, order.order_id, note[:200])
+                log.warning("通行证退款收回 order=%s player=%s platform=%s %s note=%s",
+                            order.order_id, order.player_id, platform, taken, note)
+                return Outcome(_order_of(row), after)
             total = order.diamond_paid + order.diamond_free
             from_paid = min(wallet.diamond_paid, total)
             from_free = min(wallet.diamond_free, total - from_paid)
@@ -536,7 +617,27 @@ async def mail_notice(outcome: Outcome) -> None:
     order = outcome.order
     total = order.diamond_paid + order.diamond_free
     ref = "#%d" % order.order_no
-    if order.status == "credited":
+    tier_names = {1: ("VIP", "VIP"), 2: ("豪华版", "Deluxe")}
+    if order.pass_season is not None and order.status == "credited":
+        if order.pass_tier is not None:
+            name = tier_names.get(order.pass_tier, ("VIP", "VIP"))
+            title = ("通行证已开通", "Season Pass unlocked")
+            body_zh = "第 %d 赛季通行证%s已开通。订单 %s。" % (order.pass_season, name[0], ref)
+            body_en = "Your Season %d Pass %s is unlocked. Order %s." % (order.pass_season, name[1], ref)
+        else:
+            title = ("通行证改为钻石", "Season Pass converted to diamonds")
+            body_zh = ("这笔通行证付款到账时没能开通（赛季已经结束，或者你已经是这一档），"
+                       "已改给等值的 %d 钻。订单 %s。" % (total, ref))
+            body_en = ("This Season Pass payment could not unlock the pass (the season had ended, or you already had it), "
+                       "so %d diamonds were added instead. Order %s." % (total, ref))
+    elif order.pass_tier is not None and order.status == "refunded":
+        title = ("通行证已退款", "Season Pass refunded")
+        body_zh = ("订单 %s 已退款：第 %d 赛季通行证已收回，这一单带来的奖励（VIP 轨、豪华送的等级）一并收回。"
+                   "钻石不够扣的部分记为欠账，之后获得的钻石会先抵欠账。" % (ref, order.pass_season or 0))
+        body_en = ("Order %s was refunded: the Season %d Pass and the rewards it gave (VIP track, Deluxe levels) "
+                   "have been taken back. Diamonds your balance could not cover are owed and repaid from "
+                   "future diamonds." % (ref, order.pass_season or 0))
+    elif order.status == "credited":
         title = ("充值到账", "Top-up received")
         body_zh = "你购买的钻石已到账：%d 钻%s。订单 %s。" % (
             total, "（含首充赠送）" if order.first_bonus else "", ref)
@@ -578,10 +679,30 @@ class Shelf:
 async def shelf(player_id: uuid.UUID, platform: str) -> Shelf:
     if platform not in PLATFORMS:
         raise IapRejected("unknown_platform", "不认识这个平台")
-    listed = [item for item in catalog().values() if item.enabled]
+    # 通行证商品不在钻石商店里卖（在通行证页的购买窗口，pass_shelf）。
+    listed = [item for item in catalog().values() if item.enabled and not item.pass_kind]
     async with db.pool().acquire() as conn:
         rows = await conn.fetch(
             "select product_id from iap_first_bonus where player_id = $1", player_id)
         wallet = await shop.read_wallet_in(conn, player_id)
     used = {str(r["product_id"]) for r in rows}
     return Shelf(platform_open(platform), [(item, item.id not in used) for item in listed], wallet)
+
+
+@dataclasses.dataclass(frozen=True)
+class PassShelf:
+    """通行证购买窗口要显示的东西（docs/赛季通行证设计.md 第十一节）。"""
+
+    open: bool                # 这个平台收不收新单
+    offers: dict              # season_pass.offers：赛季、当前档位、卖不卖、为什么不卖、能买哪几种
+    products: list[Product]   # 这个人现在能买的、已上架的通行证商品
+
+
+async def pass_shelf(player_id: uuid.UUID, platform: str) -> PassShelf:
+    if platform not in PLATFORMS:
+        raise IapRejected("unknown_platform", "不认识这个平台")
+    async with db.pool().acquire() as conn:
+        offers = await season_pass.offers(conn, player_id)
+    kinds = set(offers.get("kinds", []))
+    listed = [item for item in catalog().values() if item.enabled and item.pass_kind in kinds]
+    return PassShelf(platform_open(platform), offers, listed)

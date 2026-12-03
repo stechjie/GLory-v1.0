@@ -16,6 +16,7 @@ extends RefCounted
 # 所有人同时换包。
 
 const ChatPhrases := preload("res://scripts/multiplayer/ChatPhrases.gd")
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
 
 signal entry_added(entry: Dictionary)
 # 屏蔽名单变了（摆放界面点头像「屏蔽留言」）。显示记录的界面据此重画，被屏蔽的人的旧消息一起藏起来。
@@ -155,11 +156,18 @@ const VOICE_PLACEHOLDER_EN := "[Voice %ds]"
 #   voice：非空就是一条语音（{clip_id, media, seconds}），这时 phrase_id / text 都不看。
 #     形状已经由 NetworkService.sanitize_voice 卡过（media 必须是 <64 位十六进制>.ogg）——
 #     这里再判一次非空，是因为门禁和本地房主模式会直接调这个函数。
+#   sticker_id > 0（2026-11-30）：一条聊天表情，phrase_id / text / voice 都不看；id 不在清单里返回空字典。
 static func make_entry(slot: int, phrase_id: int, text: String, team_only: bool, local_slot: int,
 		profiles: Dictionary, self_profile: Dictionary, match_round: int, en: bool,
-		voice: Dictionary = {}) -> Dictionary:
+		voice: Dictionary = {}, sticker_id: int = 0) -> Dictionary:
+	if sticker_id > 0:
+		if not StickerCatalog.is_valid_id(sticker_id):
+			return {}
+		voice = {}
+		phrase_id = 0
+		text = ""
 	var is_voice := not str(voice.get("media", "")).is_empty()
-	if not is_voice:
+	if not is_voice and sticker_id <= 0:
 		if phrase_id > 0 and ChatPhrases.text(phrase_id).is_empty():
 			# ChatPhrases.text() 对非法 id 刻意返回空串（见那边的注释），这里同样不记。
 			return {}
@@ -185,11 +193,17 @@ static func make_entry(slot: int, phrase_id: int, text: String, team_only: bool,
 			"media": str(voice.get("media", "")),
 			"seconds": float(voice.get("seconds", 0.0)),
 		}
+	if sticker_id > 0:
+		entry["sticker_id"] = sticker_id
 	return entry
 
 
 static func is_voice_entry(entry: Dictionary) -> bool:
 	return not str((entry.get("voice", {}) as Dictionary).get("media", "")).is_empty()
+
+
+static func is_sticker_entry(entry: Dictionary) -> bool:
+	return int(entry.get("sticker_id", 0)) > 0
 
 
 # 这个人在这一局里最后发的那段语音的编号（没有就是空串）。
@@ -236,6 +250,9 @@ static func line_text(entry: Dictionary, en: bool) -> String:
 	elif is_voice_entry(entry):
 		var seconds := int(round(float((entry.get("voice", {}) as Dictionary).get("seconds", 0.0))))
 		body = (VOICE_PLACEHOLDER_EN if en else VOICE_PLACEHOLDER) % maxi(seconds, 1)
+	elif is_sticker_entry(entry):
+		# 按**显示时**的语言查表（同短语）：「[表情：开心]」/「[Sticker: Happy]」。
+		body = StickerCatalog.label(int(entry.get("sticker_id", 0)), en)
 	var tag := ""
 	# 大厅（round 0）只有「全部」一个范围、队伍也没定，不标。
 	if int(entry.get("round", 0)) > 0 and not bool(entry.get("team_only", false)):

@@ -196,10 +196,13 @@ def wallet_row(paid: int = 0, free: int = 0, coin: int = 0, debt: int = 0) -> di
     return {"diamond_paid": paid, "diamond_free": free, "coin": coin, "diamond_debt": debt}
 
 
-def _credited(order_id, env, external, token, paid, free, first, price, currency):
+def _credited(order_id, env, external, token, paid, free, first, price, currency,
+              tier_before=None, tier=None, bonus_xp=None):
+    # 后三个是通行证商品的（051）：钻石档位的单都是 None。
     return order_row(order_id=order_id, status="credited", environment=env, external_id=external,
                      purchase_token=token, diamond_paid=paid, diamond_free=free, first_bonus=first,
-                     price_amount=price, price_currency=currency, credited_at=NOW)
+                     price_amount=price, price_currency=currency, credited_at=NOW,
+                     pass_tier_before=tier_before, pass_tier=tier, pass_bonus_xp=bonus_xp)
 
 
 def _cancelled_for_limit(order_id, env, external, token):
@@ -287,10 +290,12 @@ def test_shop_purchase_is_refused_while_in_debt(monkeypatch) -> None:
 def test_real_catalog_loads_and_matches_the_design() -> None:
     """docs/充值系统设计.md 第二节：RM 1 = 10 钻、上线只开前 3 档、编号按档位起名。"""
     items = iap.catalog()
-    assert [p.id for p in items.values()] == ["diamond_pack_%d" % n for n in range(1, 7)]
+    # 通行证商品（2026-12-01）另有测试（test_season_pass_purchase.py），这里只看钻石档位。
+    packs = [p for p in items.values() if not p.pass_kind]
+    assert [p.id for p in packs] == ["diamond_pack_%d" % n for n in range(1, 7)]
     for item in items.values():
         assert item.steam_prices["MYR"] == item.diamond * 10, "基础量严格 RM 1 = 10 钻（价格单位是 sen）"
-    assert [p.enabled for p in items.values()] == [True, True, True, False, False, False]
+    assert [p.enabled for p in packs] == [True, True, True, False, False, False]
     assert iap.amounts(items[PACK], first=True) == (500, 500)
     assert iap.amounts(items[PACK], first=False) == (500, 60)
 
@@ -1944,3 +1949,190 @@ def test_reconciler_is_started_and_stopped_with_the_server() -> None:
     assert "reconciler = asyncio.create_task(iap_sync.loop())" in main_py
     assert "voice_sweeper, reconciler)" in main_py, "停服时要一起取消"
     assert "app.include_router(iap_routes.notify_router)" in main_py
+
+
+# --- 通行证商品（docs/赛季通行证设计.md 第十一节）---------------------------------------
+#
+# 同一套建单 / 核实 / 入账 / 退款，只是给的东西不同。season_pass 那一半（谁能买、开通、退款收回）
+# 的规则在 test_season_pass.py；这里钉 iap 这一半：什么时候问它、开不成怎么给钻石、退款走哪条路。
+
+PASS_VIP = iap.Product("season_pass_vip", 101, 420, 0, True, {"MYR": 4200, "USD": 999}, "vip")
+PASS_UPGRADE = iap.Product("season_pass_upgrade", 103, 630, 0, True, {"MYR": 6300, "USD": 1499}, "upgrade")
+PASS_ORDER = order_row(product_id=PASS_VIP.id, pass_season=1)
+
+
+@pytest.fixture
+def pass_catalog(monkeypatch):
+    items = dict(iap.catalog())
+    items[PASS_VIP.id] = PASS_VIP
+    items[PASS_UPGRADE.id] = PASS_UPGRADE
+    monkeypatch.setattr(iap, "catalog", lambda: items)
+    return items
+
+
+def test_real_pass_products_start_unlisted_and_reuse_one_id_per_kind() -> None:
+    passes = {p.pass_kind: p for p in iap.catalog().values() if p.pass_kind}
+    assert set(passes) == {"vip", "deluxe", "upgrade"}
+    assert all(not p.enabled for p in passes.values()), "三家后台建好、苹果审过之前不上架"
+    assert all(p.bonus == 0 for p in passes.values())
+    assert len({p.tier for p in iap.catalog().values()}) == len(iap.catalog()), "Steam itemid 不能撞"
+
+
+@pytest.mark.parametrize("row, problem", [
+    ({"id": "season_pass_x", "tier": 9, "diamond": 10, "pass": "gold", "steam_prices": {"MYR": 100}}, "pass 只能是"),
+    ({"id": "season_pass_x", "tier": 9, "diamond": 10, "bonus": 5, "pass": "vip", "steam_prices": {"MYR": 100}},
+     "bonus"),
+])
+def test_bad_pass_rows_reject_the_catalog(tmp_path, row, problem) -> None:
+    path = tmp_path / "iap.json"
+    path.write_text(json.dumps({"products": [row]}), encoding="utf-8")
+    with pytest.raises(ValueError, match=problem):
+        iap._load(path)
+
+
+def test_steam_says_what_is_being_bought() -> None:
+    assert PASS_VIP.steam_description() == ("Season Pass VIP", "Season Pass")
+    assert iap.catalog()[PACK].steam_description() == ("500 Diamonds", "Diamonds")
+
+
+def test_pass_order_checks_eligibility_and_records_the_season(monkeypatch, pass_catalog) -> None:
+    asked = []
+
+    async def check(conn, player_id, kind):
+        asked.append(kind)
+        return 3
+
+    monkeypatch.setattr(iap.season_pass, "check_purchase", check)
+    wire(monkeypatch, [
+        ("select 1 from iap_orders", None),
+        ("insert into iap_orders", lambda *a: order_row(product_id=PASS_VIP.id, pass_season=a[9])),
+    ])
+    order, created = asyncio.run(iap.create_order(PLAYER, CLIENT, "google", PASS_VIP.id))
+    assert created and order.pass_season == 3 and asked == ["vip"]
+
+
+def test_pass_order_refused_when_not_eligible(monkeypatch, pass_catalog) -> None:
+    async def check(conn, player_id, kind):
+        raise iap.season_pass.PassRejected("pass_tier_owned", "本赛季已经是 VIP 了")
+
+    monkeypatch.setattr(iap.season_pass, "check_purchase", check)
+    conn, _ = wire(monkeypatch, [("select 1 from iap_orders", None)])
+    with pytest.raises(iap.IapRejected) as exc:
+        asyncio.run(iap.create_order(PLAYER, CLIENT, "google", PASS_VIP.id))
+    assert exc.value.code == "pass_tier_owned" and "VIP" in exc.value.message
+    assert conn.count("insert into iap_orders") == 0
+
+
+def test_pass_order_retry_gets_the_same_order_without_asking_again(monkeypatch, pass_catalog) -> None:
+    """重试可能正是在这一单刚开成 VIP 之后：再问一次「能不能买 VIP」会被拒，拿不回自己的单。"""
+    async def check(conn, player_id, kind):
+        raise AssertionError("重试不该再问")
+
+    monkeypatch.setattr(iap.season_pass, "check_purchase", check)
+    wire(monkeypatch, [
+        ("select 1 from iap_orders", 1),
+        ("insert into iap_orders", None),
+        ("from iap_orders where player_id = $1 and client_order_id = $2", PASS_ORDER),
+    ])
+    order, created = asyncio.run(iap.create_order(PLAYER, CLIENT, "google", PASS_VIP.id))
+    assert not created and order.order_id == ORDER
+
+
+def _granting(result):
+    async def apply(conn, player_id, kind, season, ref):
+        apply.calls.append((kind, season, ref))
+        return result
+    apply.calls = []
+    return apply
+
+
+def test_pass_credit_unlocks_the_pass_and_moves_no_diamonds(monkeypatch, pass_catalog) -> None:
+    apply = _granting(iap.season_pass.Granted(0, 1, 0))
+    monkeypatch.setattr(iap.season_pass, "apply_purchase", apply)
+    conn, _ = wire(monkeypatch, credit_db(order=PASS_ORDER))
+    outcome = asyncio.run(iap.credit(proof(product_id=PASS_VIP.id)))
+    assert apply.calls == [("vip", 1, "iap#42")]
+    assert outcome.order.pass_tier == 1 and outcome.order.pass_tier_before == 0
+    assert outcome.order.diamond_paid == 0 and not conn.ledger() and conn.wallet_update() is None
+    assert conn.count("iap_first_bonus") == 0, "通行证不参与首充"
+
+
+def test_pass_credit_falls_back_to_paid_diamonds(monkeypatch, pass_catalog) -> None:
+    """开不成（赛季换了、两台设备都买了）：钱已经付了，给目录上的等值钻石，进付费列。"""
+    monkeypatch.setattr(iap.season_pass, "apply_purchase", _granting(None))
+    conn, _ = wire(monkeypatch, credit_db(order=PASS_ORDER))
+    outcome = asyncio.run(iap.credit(proof(product_id=PASS_VIP.id)))
+    assert outcome.order.pass_tier is None and outcome.order.diamond_paid == 420
+    assert conn.ledger() == [("diamond_paid", 420, "iap")]
+
+
+def test_pass_test_order_fallback_goes_to_free_diamonds(monkeypatch, pass_catalog) -> None:
+    monkeypatch.setattr(iap.season_pass, "apply_purchase", _granting(None))
+    conn, _ = wire(monkeypatch, credit_db(order=PASS_ORDER))
+    asyncio.run(iap.credit(proof(product_id=PASS_VIP.id, environment=iap.SANDBOX)))
+    assert conn.ledger() == [("diamond_free", 420, "iap_test")]
+
+
+def test_pass_test_orders_share_the_daily_test_limit(monkeypatch, pass_catalog) -> None:
+    monkeypatch.setattr(iap.season_pass, "apply_purchase", _granting(iap.season_pass.Granted(0, 1, 0)))
+    wire(monkeypatch, credit_db(order=PASS_ORDER, recent_tests=1))
+    outcome = asyncio.run(iap.credit(proof(product_id=PASS_VIP.id, environment=iap.SANDBOX)))
+    assert outcome.order.status == "cancelled" and outcome.order.note == "test_daily_limit"
+
+
+PASS_CREDITED = dict(CREDITED, product_id=PASS_VIP.id, diamond_paid=0, diamond_free=0, first_bonus=False,
+                     pass_season=1, pass_tier_before=0, pass_tier=1, pass_bonus_xp=0)
+
+
+def test_pass_refund_revokes_the_pass_instead_of_taking_diamonds(monkeypatch, pass_catalog) -> None:
+    calls = []
+
+    async def revoke(conn, player_id, season, tier_before, bonus_xp, note):
+        calls.append((season, tier_before, bonus_xp))
+        return {"tier": 0}
+
+    monkeypatch.setattr(iap.season_pass, "revoke_purchase", revoke)
+    conn, _ = wire(monkeypatch, refund_db(order=PASS_CREDITED, wallet=wallet_row(paid=500)))
+    outcome = asyncio.run(iap.refund("google", "ext-1", "voided"))
+    assert calls == [(1, 0, 0)] and outcome.order.status == "refunded"
+    assert not conn.ledger(), "钻石由 revoke_purchase 自己按收回的奖励扣，这里不另扣"
+
+
+def test_refund_of_a_pass_order_that_became_diamonds_takes_the_diamonds(monkeypatch, pass_catalog) -> None:
+    async def revoke(*_a, **_k):
+        raise AssertionError("没开成的单不该去退档位")
+
+    monkeypatch.setattr(iap.season_pass, "revoke_purchase", revoke)
+    order = dict(PASS_CREDITED, diamond_paid=420, pass_tier_before=None, pass_tier=None, pass_bonus_xp=None)
+    conn, _ = wire(monkeypatch, refund_db(order=order, wallet=wallet_row(paid=500)))
+    asyncio.run(iap.refund("google", "ext-1", "voided"))
+    assert conn.ledger() == [("diamond_paid", -420, "refund")]
+
+
+def test_diamond_store_never_lists_pass_products(monkeypatch, pass_catalog) -> None:
+    wire(monkeypatch, [("select product_id from iap_first_bonus", []), ("from player_wallets", wallet_row())])
+    shelf = asyncio.run(iap.shelf(PLAYER, "google"))
+    assert shelf.products and all(not item.pass_kind for item, _ in shelf.products)
+
+
+def test_pass_shelf_lists_only_what_this_player_can_buy(monkeypatch, pass_catalog) -> None:
+    async def offers(conn, player_id):
+        return {"active": True, "season": 1, "tier": 1, "on_sale": True, "reason": "", "kinds": ["upgrade"]}
+
+    monkeypatch.setattr(iap.season_pass, "offers", offers)
+    wire(monkeypatch, [])
+    shelf = asyncio.run(iap.pass_shelf(PLAYER, "google"))
+    assert [p.id for p in shelf.products] == [PASS_UPGRADE.id]
+
+
+def test_pass_notice_mails(monkeypatch) -> None:
+    conn, _ = wire(monkeypatch, [])
+    unlocked = iap._order_of(dict(PASS_CREDITED, pass_tier=2))
+    asyncio.run(iap.mail_notice(iap.Outcome(unlocked, shop.EMPTY_WALLET)))
+    converted = iap._order_of(dict(PASS_CREDITED, diamond_paid=420, pass_tier_before=None, pass_tier=None))
+    asyncio.run(iap.mail_notice(iap.Outcome(converted, shop.Wallet(420, 0, 0))))
+    refunded = iap._order_of(dict(PASS_CREDITED, status="refunded", refunded_at=NOW))
+    asyncio.run(iap.mail_notice(iap.Outcome(refunded, shop.EMPTY_WALLET)))
+    mails = [a for q, a in zip(conn.queries, conn.args) if q.startswith("insert into mails")]
+    assert [m[1] for m in mails] == ["通行证已开通", "通行证改为钻石", "通行证已退款"]
+    assert "豪华版" in mails[0][2] and "420" in mails[1][2]

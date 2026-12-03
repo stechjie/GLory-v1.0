@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "_why": "聊天表情（大表情）清单。前后端与战斗服务器读同一份：客户端按 source 画图，账号服务器按 content_id 判归属、按 name 写旧客户端看的兜底文字「[表情：开心]」，战斗服务器只认 id。设计见 docs/聊天系统设计.md「表情」一节。",
+  "_id_rule": "🔴 id 一旦发布就不能重排、不能复用、不能改含义（同 scripts/multiplayer/ChatPhrases.gd 顶部那段）：网络上传的是 id，旧客户端发的 2 号在新表里变成另一个表情，收到的人就看到另一个意思，不报错。加表情只在末尾追加新 id；删表情只删那一行，后面的不往前挪。换图（source）可以，那不改变含义。",
+  "_unlock_rule": "要不要解锁不写在这里：content_id 出现在 data/shop.json 里 = 要归属（发放走邮件附件 / 兑换码 / 商城），不在 = 人人免费。同头像的规矩（backend/app/shop.py 的 requires_entitlement）。",
+  "_art_note": "2026-11-30 测试用的两张来自 Google Noto Emoji（github.com/googlefonts/noto-emoji 的 2D/png/128），许可证原文在 assets/ui/stickers/ 下，登记见 THIRD_PARTY_NOTICES.md。以后换自家美术只改 source。3～7 号是自家的珊瑚美术（art_ref/coral_s1/final/emote_*.png 缩成 256x256，2026-12-01），第 1 季通行证免费轨 Lv80 的奖励。",
+  "display_seconds": 3.0,
+  "stickers": [
+    {"id": 1, "content_id": "sticker_001", "name": "开心", "name_en": "Happy", "source": "res://assets/ui/stickers/sticker_001.png"},
+    {"id": 2, "content_id": "sticker_002", "name": "赞", "name_en": "Thumbs up", "source": "res://assets/ui/stickers/sticker_002.png"},
+    {"id": 3, "content_id": "sticker_003", "name": "海马点赞", "name_en": "Seahorse Like", "source": "res://assets/ui/stickers/sticker_003.png"},
+    {"id": 4, "content_id": "sticker_004", "name": "水母哭哭", "name_en": "Jelly Tears", "source": "res://assets/ui/stickers/sticker_004.png"},
+    {"id": 5, "content_id": "sticker_005", "name": "海龟好耶", "name_en": "Turtle Yay", "source": "res://assets/ui/stickers/sticker_005.png"},
+    {"id": 6, "content_id": "sticker_006", "name": "寄居蟹冲呀", "name_en": "Crab Charge", "source": "res://assets/ui/stickers/sticker_006.png"},
+    {"id": 7, "content_id": "sticker_007", "name": "鳐鱼得意", "name_en": "Smug Manta", "source": "res://assets/ui/stickers/sticker_007.png"}
+  ]
+}

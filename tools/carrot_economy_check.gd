@@ -71,7 +71,7 @@ func _case_table_shape() -> void:
 	_assert_monotonic(CarrotEconomy.FARM_PRODUCTION, "FARM_PRODUCTION")
 	_assert_monotonic(CarrotEconomy.HARVEST_TECH_PRODUCTION, "HARVEST_TECH_PRODUCTION")
 	_assert_monotonic(CarrotEconomy.HARVEST_TECH_PRICES, "HARVEST_TECH_PRICES")
-	var expected_production := [3, 6, 9, 13, 25, 35, 45, 55, 105]
+	var expected_production := [3, 6, 9, 13, 25, 40, 55, 70, 145]
 	for i in TECH_LEVELS_TO_CHECK.size():
 		var level := int(TECH_LEVELS_TO_CHECK[i])
 		_h.expect(CarrotEconomy.production_for_tech(level) == int(expected_production[i]),
@@ -81,9 +81,9 @@ func _case_table_shape() -> void:
 			"tech_price_curve", "采集 Lv.%d 升级价格 %d 不符合 100/200/400/800/1600 固定曲线"
 				% [level + 1, CarrotEconomy.tech_price(level)])
 	var expected_farm := [
-		{"level": 6, "threshold": 110, "capacity": 220, "production": 14, "income": 110},
-		{"level": 7, "threshold": 155, "capacity": 300, "production": 16, "income": 120},
-		{"level": 8, "threshold": 210, "capacity": 390, "production": 18, "income": 130},
+		{"level": 6, "threshold": 110, "capacity": 220, "production": 16, "income": 120},
+		{"level": 7, "threshold": 155, "capacity": 300, "production": 20, "income": 145},
+		{"level": 8, "threshold": 210, "capacity": 390, "production": 24, "income": 170},
 	]
 	for row_value in expected_farm:
 		var row: Dictionary = row_value

@@ -275,7 +275,12 @@ const USE_DTLS := true
 #      table; room_state / spectate_state carry seat_ai_levels; custom-room AI no longer derive their
 #      level from seated players' ranks (default = normal). Clients and the dedicated battle server
 #      must be updated together.
-const NETWORK_PROTOCOL_VERSION := 48
+# v49: 聊天表情（2026-11-30，docs/聊天系统设计.md「表情」一节）。新增 @rpc
+#      `_rpc_team_chat_sticker_submit` / `_rpc_team_chat_sticker`（只传表情 id + 范围），
+#      RPC 表变了；战斗服务器按出战名片里的 `stickers` 字段判「这人能不能发」。
+#      账号服务器要先跑 database/048 再更新（名片带表情、私聊 / 世界频道收表情），
+#      客户端和战斗服务器必须一起更新。
+const NETWORK_PROTOCOL_VERSION := 49
 
 # Local phone hosting is debug-only.
 const ALLOW_LOCAL_HOST_DEBUG := false

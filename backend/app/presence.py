@@ -5,6 +5,8 @@
 **读**在 friends.py 里（好友列表一次 join 把 presence 带出来），
 这里只有写：心跳与两个可见性开关。分成两个模块是因为读永远是「好友列表的一部分」，
 单独提供一个「查某人在不在线」的接口反而会变成探测器。
+唯一的例外是 appears_online：服务端内部给组队邀请 / 申请加入判「对方算不算在线」，
+不对外开接口（2026-11-29「在线显示」开关）。
 
 ## 这一层的全部安全边界：room_id 是客户端自报的
 
@@ -186,8 +188,15 @@ async def _notify_watchers(conn, player_id: uuid.UUID, room_id: int | None, row,
         "room_id": room_id if room_visible else None,
         "in_match": bool(in_match) if room_visible else False,
     }
-    # 查好友用调用方那条连接（本地、快、没有风险）。**发送绝不在这里 await** ——
-    # 理由见 _fan_out 顶部那段 🔴。
+    await _push_to_watchers(conn, player_id, payload)
+
+
+async def _push_to_watchers(conn, player_id: uuid.UUID, payload: dict) -> None:
+    """把一条在线状态推给这个人的全部好友。心跳与「在线显示」开关共用。
+
+    查好友用调用方那条连接（本地、快、没有风险）。**发送绝不在这里 await** ——
+    理由见 _fan_out 顶部那段 🔴。
+    """
     try:
         watchers = await friends.presence_watchers(conn, player_id)
     except Exception:  # noqa: BLE001 - 推送是旁路，不许影响心跳本身
@@ -279,6 +288,69 @@ async def _record_room_transition(
         )
 
 
+# 写两个开关，并把**改之前**的值和推送要用的现状一起带回来（同 _HEARTBEAT 的 CTE 写法：
+# prev 读的是同一个快照，拿到的是更新前的值）。
+#
+# 提成模块常量是为了让启动自检能 prepare（app/schema_check.py）。
+# 最终 select 从 upsert 出发、left join players：好友码拿不到时只是不推，开关照样写进去。
+_SET_VISIBILITY = """
+with prev as (
+    select presence_visibility, room_visibility
+    from player_presence where player_id = $1
+), upsert as (
+    insert into player_presence (player_id, presence_visibility, room_visibility)
+    values ($1, $2, $3)
+    on conflict (player_id) do update
+      set presence_visibility = excluded.presence_visibility,
+          room_visibility     = excluded.room_visibility
+    returning presence_visibility, room_visibility, last_seen_at, room_id, in_match
+)
+select p.friend_code,
+       prev.presence_visibility as prev_presence_visibility,
+       prev.room_visibility     as prev_room_visibility,
+       u.presence_visibility, u.room_visibility, u.last_seen_at, u.room_id, u.in_match
+from upsert u
+left join prev on true
+left join players p on p.player_id = $1
+"""
+
+
+def visibility_change_payload(row) -> dict | None:
+    """开关一变，好友那边该收到什么（2026-11-29「在线显示」开关）。None = 不推。
+
+    为什么要推：心跳那条路只推「刚上线 / 换房间 / 进出对局」，**开关变了不是其中任何一种**——
+      · 关掉：好友那边要等慢轮询才看到你离线；
+      · 再打开：你一直在发心跳、不算「刚上线」，好友那边同样要等轮询。
+    客户端三个好友界面把 presence 推送当**失效信号**（收到就重拉列表），所以这里推的
+    内容只要和拉取那条路（friends.list_friends）的口径一致就行。
+
+    规则：
+      · 两个开关都没变        -> 不推（重复点保存不该扇出）
+      · 前后都是隐身          -> 不推（只改了房间开关；对好友来说你一直是离线，没有可通知的）
+      · 现在隐身              -> 推「离线」，不带房间、不带对局中
+      · 现在可见              -> 按心跳时间算在不在线（同 _stale），房间 / 对局中照 room_visibility
+    """
+    if row is None or not row["friend_code"]:
+        return None
+    before_presence = row["prev_presence_visibility"] or "friends"
+    before_room = row["prev_room_visibility"] or "friends"
+    after_presence = row["presence_visibility"]
+    after_room = row["room_visibility"]
+    if (before_presence, before_room) == (after_presence, after_room):
+        return None
+    if before_presence != "friends" and after_presence != "friends":
+        return None
+    online = after_presence == "friends" and not _stale(row["last_seen_at"])
+    room_visible = online and after_room == "friends"
+    return {
+        "t": PRESENCE_EVENT,
+        "friend_code": row["friend_code"],
+        "online": online,
+        "room_id": row["room_id"] if room_visible else None,
+        "in_match": bool(row["in_match"]) if room_visible else False,
+    }
+
+
 async def set_visibility(
     player_id: uuid.UUID, presence_visibility: str, room_visibility: str
 ) -> dict:
@@ -286,6 +358,9 @@ async def set_visibility(
 
     分成两个开关的理由：「在不在线」和「在哪个房间」泄漏的东西不是一回事 ——
     后者是行为轨迹。已确认在线状态**只对好友可见**，所以没有 'public' 档。
+
+    开关真的变了就推给在线好友（见 visibility_change_payload）。推送是后台任务，
+    失败只记日志，不影响开关本身写进去。
     """
     for value in (presence_visibility, room_visibility):
         if value not in VISIBILITIES:
@@ -293,23 +368,35 @@ async def set_visibility(
                 "bad_visibility", "可见性只能是 %s" % " / ".join(sorted(VISIBILITIES))
             )
     async with db.pool().acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            insert into player_presence (player_id, presence_visibility, room_visibility)
-            values ($1, $2, $3)
-            on conflict (player_id) do update
-              set presence_visibility = excluded.presence_visibility,
-                  room_visibility     = excluded.room_visibility
-            returning presence_visibility, room_visibility
-            """,
-            player_id,
-            presence_visibility,
-            room_visibility,
-        )
+        row = await conn.fetchrow(_SET_VISIBILITY, player_id, presence_visibility, room_visibility)
+        payload = visibility_change_payload(row)
+        if payload is not None:
+            await _push_to_watchers(conn, player_id, payload)
     return {
         "presence_visibility": row["presence_visibility"],
         "room_visibility": row["room_visibility"],
     }
+
+
+async def appears_online(player_id: uuid.UUID) -> bool:
+    """在别人眼里这个人算不算在线。给「对方在线才放行」的动作用：组队邀请、申请加入。
+
+    要同时满足：连接在线（realtime 的 WebSocket）**且**没关「在线显示」。
+    只看连接的话，邀请隐身的人会成功、邀请真离线的人会被拒「不在线」——
+    一对比就知道他其实在线，开关等于作废。
+
+    2026-11-29 用户定：关了「在线显示」的人**不能被邀请组队、也不能被申请加入**；
+    他自己邀请别人、申请加入别人的房间不受影响（那两条路不查发起人自己）。
+
+    ⚠️ 被拒时调用方必须回**和真离线一字不差**的提示 —— 文案不一样同样能拿来探测。
+
+    这是服务端内部判断，**不是**接口：本文件顶部那条「不提供查某人在不在线的接口」不变。
+    先判连接：真离线的人不用再查库。
+    """
+    if not _hub().is_online(player_id):
+        return False
+    visibility = await get_visibility(player_id)
+    return visibility["presence_visibility"] == "friends"
 
 
 async def get_visibility(player_id: uuid.UUID) -> dict:

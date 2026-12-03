@@ -152,6 +152,8 @@ android/
 !/assets/ui/buttons/refresh_emblem_petal.png.import
 !/assets/ui/buttons/refresh_emblem_wisp.png
 !/assets/ui/buttons/refresh_emblem_wisp.png.import
+!/assets/ui/buttons/refresh_emblem_bubble.png
+!/assets/ui/buttons/refresh_emblem_bubble.png.import
 !/assets/ui/buttons/refresh_firefly.png
 !/assets/ui/buttons/refresh_firefly.png.import
 !/assets/ui/voice/
@@ -371,6 +373,9 @@ glory_server_key*.pem
 !/assets/ui/codex_portraits/
 /assets/ui/codex_portraits/*
 !/assets/ui/codex_portraits/*.png
+# 11.30 聊天表情图（data/stickers.json 按 source 加载）：同上，不进 git 的话同事那边表情全是空的。
+# 两张 Noto Emoji 测试图 + 两份许可证原文，共约 27 KB；许可证原文必须跟图一起分发。
+!/assets/ui/stickers/
 # Human unit refinements: native runtime meshes, materials and atlases.
 !/assets/models/units/human_refined/
 !/assets/models/units/human_refined/**

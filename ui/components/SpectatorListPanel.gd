@@ -104,6 +104,9 @@ func _ready() -> void:
 
 
 # spectators：服务器下发的公开列表 [{sid, guest, identity}]。
+	LocaleManager.locale_changed.connect(_on_room_locale_changed)
+
+
 func update(spectators: Array, open: bool, max_count: int, is_host: bool, my_sid: int = -1) -> void:
 	_list = spectators.duplicate(true)
 	_open = open
@@ -129,6 +132,7 @@ func _relayout() -> void:
 	_title.position = Vector2(inner.position.x, inner.position.y)
 	_title.add_theme_font_size_override("font_size", maxi(13, roundi(24 * k)))
 	_title.size = Vector2(inner.size.x, 40 * k)
+	_fit_label_width(_title, maxi(13, roundi(24 * k)))
 	_join.visible = _my_sid < 0 and _open
 	_join.position = Vector2(size.x * 0.5 - 20 * k, inner.position.y + 39 * k)
 	_join.size = Vector2(40, 40) * k
@@ -145,20 +149,22 @@ func _relayout() -> void:
 	_empty.position = _scroll.position
 	_empty.add_theme_font_size_override("font_size", maxi(13, roundi(18 * k)))
 	_empty.size = Vector2(_scroll.size.x, 80 * k)
+	_fit_label_width(_empty, maxi(13, roundi(18 * k)))
 	for row in _rows.get_children():
 		_size_row(row as Control, k)
 
 
 func _rebuild() -> void:
 	_title.text = _t("观战席 %d/%d", "Spectators %d/%d") % [_list.size(), _max]
-	_toggle.text = _t("关闭观战", "Close spectating") if _open else _t("开启观战", "Open spectating")
+	_toggle.text = _t("关闭观战", "Close") if _open else _t("开启观战", "Open")
+	_toggle.accessibility_name = _t("关闭观战", "Close spectating") if _open else _t("开启观战", "Open spectating")
 	for child in _rows.get_children():
 		_rows.remove_child(child)
 		child.queue_free()
 	for entry in _list:
 		_rows.add_child(_make_row(entry as Dictionary))
 	_empty.visible = _list.is_empty()
-	_empty.text = _t("暂无观战者", "No spectators") if _open else _t("观战已关闭", "Spectating is closed")
+	_empty.text = _t("暂无观战者", "No spectators") if _open else _t("观战已关闭", "Spectating off")
 	_relayout()
 
 
@@ -256,3 +262,21 @@ func _draw_join_plus() -> void:
 	var width := maxf(1.0, minf(_join.size.x, _join.size.y) * 0.055)
 	_join.draw_line(center - Vector2(arm, 0), center + Vector2(arm, 0), INK, width, true)
 	_join.draw_line(center - Vector2(0, arm), center + Vector2(0, arm), INK, width, true)
+
+
+func _fit_label_width(label: Label, preferred_size: int) -> void:
+	var font := label.get_theme_font("font")
+	var font_size := preferred_size
+	var width := maxf(0.0, label.size.x - 4.0)
+	while font_size > 10 and font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > width:
+		font_size -= 1
+	label.add_theme_font_size_override("font_size", font_size)
+
+
+func _on_room_locale_changed(_locale: String) -> void:
+	if is_node_ready():
+		_rebuild()
+
+func _exit_tree() -> void:
+	if LocaleManager.locale_changed.is_connected(_on_room_locale_changed):
+		LocaleManager.locale_changed.disconnect(_on_room_locale_changed)

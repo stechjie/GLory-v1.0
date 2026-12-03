@@ -42,6 +42,9 @@ const RoomInvite := preload("res://scripts/multiplayer/RoomInvite.gd")
 # 语音消息（2026-10-11）。气泡与「按住说话」三个渠道共用，见 docs/聊天系统设计.md。
 const VoiceBubble := preload("res://ui/components/VoiceClipBubble.gd")
 const VoiceRecordButton := preload("res://ui/components/VoiceRecordButton.gd")
+# 聊天表情（2026-11-30）：选择面板与消息里的大表情，四个渠道共用。
+const StickerPicker := preload("res://ui/components/StickerPicker.gd")
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
 const GloryToastScript := preload("res://ui/components/GloryToast.gd")
 const TAB_WORLD := "world"
 const TAB_DM := "dm"
@@ -98,6 +101,7 @@ var _msg_box: VBoxContainer
 var _input: LineEdit
 var _send_button: Button
 var _voice_button: Control = null
+var _sticker_button: Button = null
 
 
 # 从好友列表进来时带上对方的好友码，打开就定位到那个会话（私聊页签）。
@@ -376,6 +380,15 @@ func _conversation_panel() -> Control:
 	_voice_button.failed.connect(_on_voice_failed)
 	input_row.add_child(_voice_button)
 
+	# 聊天表情（2026-11-30）：点开一块表情面板，挑一个就发。
+	_sticker_button = _button(_text("表情", "Stickers"), func() -> void:
+		if not _open_code.is_empty() and not ChatService.kicked:
+			StickerPicker.present(self, _on_sticker_picked))
+	_sticker_button.name = "ChatStickerButton"
+	_sticker_button.theme_type_variation = Theming.VARIATION_GHOST
+	_sticker_button.custom_minimum_size = Vector2(96, Tokens.TOUCH_MIN)
+	input_row.add_child(_sticker_button)
+
 	_send_button = _button(_text("发送", "Send"), _on_send_pressed)
 	_send_button.theme_type_variation = Theming.VARIATION_PRIMARY
 	_send_button.custom_minimum_size = Vector2(104, Tokens.TOUCH_MIN)
@@ -534,6 +547,9 @@ func _note_last_message(code: String, msg: Dictionary) -> void:
 				"from_me": bool(msg.get("from_me", false)),
 				"body": str(msg.get("body", "")),
 				"created_at": str(msg.get("created_at", "")),
+				# 表情（2026-11-30）要靠 kind / payload 才能按当前语言显示「[Sticker: Happy]」。
+				"kind": str(msg.get("kind", "text")),
+				"payload": msg.get("payload"),
 			}
 			_chats.remove_at(i)
 			_chats.push_front(updated)
@@ -569,6 +585,27 @@ func _on_send_pressed() -> void:
 	await _deliver(msg)
 
 
+# 表情面板里挑了一个（2026-11-30）。同文字：先放一条「发送中」，再发；失败了气泡旁边有「重发」。
+func _on_sticker_picked(sticker_id: int) -> void:
+	if _open_code.is_empty() or ChatService.kicked:
+		return
+	_local_seq += 1
+	var msg := {
+		"message_id": 0,
+		"from_me": true,
+		"body": "",
+		"kind": ChatService.STICKER_KIND,
+		"payload": {"sticker_id": sticker_id},
+		"created_at": "",
+		"state": "pending",
+		"seq": _local_seq,
+		"client_msg_id": ChatService.new_client_msg_id(),
+	}
+	_messages.append(msg)
+	_render_messages(true)
+	await _deliver(msg)
+
+
 func _deliver(msg: Dictionary) -> void:
 	# 被顶号时这台设备不再发。输入框已经禁用、「重发」也藏了，这里是兜底 ——
 	# 第一版漏了它，出图时看到被顶号状态下「重发」照样能点。
@@ -577,8 +614,12 @@ func _deliver(msg: Dictionary) -> void:
 	var code := _open_code
 	msg["state"] = "pending"
 	_render_messages()
+	# 表情（2026-11-30）也走这里，「重发」才和文字一样能用：kind / payload 原样带上，body 留空（服务端写）。
+	var sticker_id := ChatService.sticker_of(msg)
 	var result: Dictionary = await AccountManager.send_chat_message(
-		code, str(msg.get("body", "")), str(msg.get("client_msg_id", "")))
+		code, str(msg.get("body", "")), str(msg.get("client_msg_id", "")),
+		ChatService.STICKER_KIND if sticker_id > 0 else "",
+		{"sticker_id": sticker_id} if sticker_id > 0 else {})
 	if not is_inside_tree():
 		return
 	if int(result.get("code", 0)) / 100 == 2:
@@ -680,6 +721,8 @@ func _refresh_input() -> void:
 	var usable := not _open_code.is_empty() and not ChatService.kicked
 	_input.editable = usable
 	_send_button.disabled = not usable
+	if _sticker_button != null:
+		_sticker_button.disabled = not usable
 	if _voice_button != null and is_instance_valid(_voice_button):
 		_voice_button.set_disabled(not usable)
 
@@ -827,6 +870,10 @@ func _preview_text(entry: Dictionary) -> String:
 		return _text("还没有消息", "No messages yet")
 	var msg := last as Dictionary
 	var body := str(msg.get("body", ""))
+	# 表情（2026-11-30）：按当前语言显示「[表情：开心]」/「[Sticker: Happy]」，不用服务端那句中文。
+	var sticker_id := ChatService.sticker_of(msg)
+	if sticker_id > 0:
+		return StickerCatalog.label(sticker_id, TranslationServer.get_locale().begins_with("en"))
 	# ★★ 10.10 bug 第 1 条：邀请预览也要跟随语言切换 —— 服务端 body 是中文定死那句
 	# （组队邀请见 routes/party.py 的 _party_invite_text），直接显示 ⇒ 英文界面漏中文。
 	if RoomInvite.is_party_invite(msg):
@@ -942,25 +989,32 @@ func _bubble(msg: Dictionary, max_width: float) -> Control:
 	col.add_theme_constant_override("separation", 2)
 	row.add_child(col)
 
-	var panel := PanelContainer.new()
-	# 自己的：尾巴在右下的暖色气泡；对方的：尾巴在左下的羊皮纸气泡
-	panel.add_theme_stylebox_override("panel", Kit.box("bubble_self", Vector4(26, 20, 34, 24), Color(1.0, 0.86, 0.58))
-		if mine else Kit.box("bubble_other", Vector4(28, 12, 20, 26)))
-	# 气泡九宫格的边角装饰有固定大小：太短的消息（「冲」）要撑到最小宽度，字才不压边
-	panel.custom_minimum_size = Vector2(96, 0)
-	col.add_child(panel)
+	var sticker_id := ChatService.sticker_of(msg)
+	if sticker_id > 0:
+		# 表情（2026-11-30）：不套气泡，直接一张大图（同微信 / 原神的大表情）。下面的时间、发送中、重发照旧。
+		var sticker := StickerPicker.bubble(sticker_id)
+		sticker.size_flags_horizontal = Control.SIZE_SHRINK_END if mine else Control.SIZE_SHRINK_BEGIN
+		col.add_child(sticker)
+	else:
+		var panel := PanelContainer.new()
+		# 自己的：尾巴在右下的暖色气泡；对方的：尾巴在左下的羊皮纸气泡
+		panel.add_theme_stylebox_override("panel", Kit.box("bubble_self", Vector4(26, 20, 34, 24), Color(1.0, 0.86, 0.58))
+			if mine else Kit.box("bubble_other", Vector4(28, 12, 20, 26)))
+		# 气泡九宫格的边角装饰有固定大小：太短的消息（「冲」）要撑到最小宽度，字才不压边
+		panel.custom_minimum_size = Vector2(96, 0)
+		col.add_child(panel)
 
-	var label := Label.new()
-	label.text = str(msg.get("body", ""))
-	label.add_theme_color_override("font_color", Kit.INK)
-	# 短消息按自然宽度，长消息在 max_width 处折行。自动折行的 Label 放在收缩容器里
-	# 会退化成「一个字一行」—— 必须给它一个明确的宽度。
-	var natural := label.get_theme_font("font").get_string_size(
-		label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, Tokens.FONT_BODY).x
-	if natural > max_width:
-		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.custom_minimum_size = Vector2(max_width, 0)
-	panel.add_child(label)
+		var label := Label.new()
+		label.text = str(msg.get("body", ""))
+		label.add_theme_color_override("font_color", Kit.INK)
+		# 短消息按自然宽度，长消息在 max_width 处折行。自动折行的 Label 放在收缩容器里
+		# 会退化成「一个字一行」—— 必须给它一个明确的宽度。
+		var natural := label.get_theme_font("font").get_string_size(
+			label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, Tokens.FONT_BODY).x
+		if natural > max_width:
+			label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			label.custom_minimum_size = Vector2(max_width, 0)
+		panel.add_child(label)
 
 	var meta := HBoxContainer.new()
 	meta.alignment = BoxContainer.ALIGNMENT_END if mine else BoxContainer.ALIGNMENT_BEGIN
