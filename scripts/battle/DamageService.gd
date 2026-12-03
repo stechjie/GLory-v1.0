@@ -76,6 +76,7 @@ static func restore_hit_context(saved: Dictionary) -> void:
 	_hit_fx_source_uid = str(saved.get("fx_source", ""))
 
 static func clear_hit_context() -> void:
+	_skill_physical = false
 	_hit_shake_group = ""
 	_hit_fx_source_uid = ""
 	_hit_kind = ""
@@ -409,7 +410,18 @@ static func effective_magic_resist(target: Dictionary) -> int:
 
 # 这一击是否按技能（魔法）伤害结算：施法派发里统一打的 "skill" 标记，或调用方显式指定。
 static func is_magic_hit(force_magic: bool = false) -> bool:
-	return force_magic or _hit_kind == "skill"
+	if force_magic:
+		return true
+	return _hit_kind == "skill" and not _skill_physical
+
+
+# 12.02 用户定：个别主动技能（目前只有星轨猎人的箭雨）按物理伤害结算 —— 吃防御、不吃魔抗。
+# 只改「用哪个抗性」，hit kind 仍是 "skill"：伤害数字、闪避、赤卫格挡的判定都不变。
+# 调用方在自己的伤害循环前后成对开关；clear_hit_context() 也会顺手复位。
+static var _skill_physical := false
+
+static func set_skill_physical(enabled: bool) -> void:
+	_skill_physical = enabled
 
 
 static func skill_hit_lands(target: Dictionary) -> bool:

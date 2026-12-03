@@ -1204,6 +1204,9 @@ static func _perform_attack(attacker: Dictionary, target: Dictionary, state: Dic
 		# 挂在 `_perform_attack` 而不是 `_apply_attack_statuses`：`balance_judge`
 		# 不改状态（没有 poison/burn 之类可挂的边沿），它改的是这一击的伤害。
 		_emit_sfx_proc(state, "balance_judge", attacker, target)
+	# 12.02 用户定：黄金重骑的 bonus_vs_higher_hp 普攻也加（冲锋那一下见 BattleSimSkills.gold_charge_damage）。
+	if str(d.get("skill_id", "")) == "gold_charge" and int(target.hp) > int(attacker.hp):
+		base *= 1.0 + float(d.get("bonus_vs_higher_hp", 0.0))
 	if str(d.get("skill_id", "")) == "blood_rampage":
 		base *= _blood_rampage_damage_multiplier(attacker, d)
 	if str(d.get("skill_id", "")) == "same_target_damage_stack" and str(attacker.get("linked_target_uid", "")) == str(target.get("uid", "")):

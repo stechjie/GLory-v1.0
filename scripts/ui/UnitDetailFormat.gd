@@ -363,6 +363,9 @@ static func format_skill_template_cn(d: Dictionary) -> String:
 			# IMPLICIT_SKILL_CD 里的 6.0（佣兵 JSON 无 skill_cd，见那份常量的注释）。
 			return "甲壳守护%s：获得%s减伤，持续%.1f秒。" % [cd, pct(float(d.get("reduction", 0.50))), float(d.get("duration", 5.0))]
 		"gold_charge":
+			var charge_bonus := float(d.get("bonus_vs_higher_hp", 0.0))
+			if charge_bonus > 0.0:
+				return "黄金冲锋%s：冲向最近敌人，造成%d点真实伤害并眩晕%.1f秒。攻击当前生命高于自己的目标时，冲锋和普攻伤害+%s。" % [cd, int(d.get("skill_damage", 120)), float(d.get("stun_sec", 1.2)), pct(charge_bonus)]
 			return "黄金冲锋%s：冲向最近敌人，造成%d点真实伤害并眩晕%.1f秒。" % [cd, int(d.get("skill_damage", 120)), float(d.get("stun_sec", 1.2))]
 		"holy_song":
 			return "圣歌%s：治疗全体友军最大生命%s，并从带控制类负面状态的存活友军中随机净化1名。" % [cd, pct(float(d.get("heal_pct", 0.15)))]
@@ -371,7 +374,7 @@ static func format_skill_template_cn(d: Dictionary) -> String:
 		"king_aura":
 			return "王者光环：每2秒强化周围友军，攻速+%s、暴击+%s，持续2.2秒。" % [pct(float(d.get("ally_aspd_bonus", 0.25))), pct(float(d.get("ally_crit_bonus", 0.15)))]
 		"arrow_rain":
-			return "箭雨%s：攻击最近%d名敌人，每个目标受到自身攻击%s伤害。" % [cd, int(d.get("targets", 5)), pct(float(d.get("damage_atk_pct", 0.70)))]
+			return "箭雨%s：攻击最近%d名敌人，每个目标受到自身攻击%s物理伤害。" % [cd, int(d.get("targets", 5)), pct(float(d.get("damage_atk_pct", 0.70)))]
 		"blood_rampage":
 			return "血怒：每损失%s最大生命，攻速+%s、吸血+%s、伤害+3%%。" % [pct(float(d.get("hp_step", 0.10))), pct(float(d.get("aspd_per_step", 0.10))), pct(float(d.get("lifesteal_per_step", 0.05)))]
 		"steel_order":
@@ -548,6 +551,9 @@ static func format_skill_detail_en(d: Dictionary) -> String:
 		"shell_guard":
 			return "Shell Guard: Gain %s damage reduction for %.1fs." % [pct(float(d.get("reduction", 0.50))), float(d.get("duration", 5.0))]
 		"gold_charge":
+			var charge_bonus_en := float(d.get("bonus_vs_higher_hp", 0.0))
+			if charge_bonus_en > 0.0:
+				return "Gold Charge%s: Rush the nearest enemy, deal %d true damage and stun for %.1fs. Charge and basic attacks deal +%s damage against targets with more current HP than this unit." % [cd, int(d.get("skill_damage", 120)), float(d.get("stun_sec", 1.2)), pct(charge_bonus_en)]
 			return "Gold Charge%s: Rush the nearest enemy, deal %d true damage and stun for %.1fs." % [cd, int(d.get("skill_damage", 120)), float(d.get("stun_sec", 1.2))]
 		"holy_song":
 			return "Holy Song%s: Heal all allies for %s max HP, then cleanse one random living ally with a crowd-control debuff." % [cd, pct(float(d.get("heal_pct", 0.15)))]
@@ -556,7 +562,7 @@ static func format_skill_detail_en(d: Dictionary) -> String:
 		"king_aura":
 			return "King's Aura: Every 2s, buff nearby allies — AS +%s, Crit +%s for 2.2s." % [pct(float(d.get("ally_aspd_bonus", 0.25))), pct(float(d.get("ally_crit_bonus", 0.15)))]
 		"arrow_rain":
-			return "Arrow Rain%s: Strike the nearest %d enemies, each taking %s ATK damage." % [cd, int(d.get("targets", 5)), pct(float(d.get("damage_atk_pct", 0.70)))]
+			return "Arrow Rain%s: Strike the nearest %d enemies, each taking %s ATK physical damage." % [cd, int(d.get("targets", 5)), pct(float(d.get("damage_atk_pct", 0.70)))]
 		"blood_rampage":
 			return "Blood Rage: For every %s max HP lost, gain +%s AS, +%s lifesteal and +3%% damage." % [pct(float(d.get("hp_step", 0.10))), pct(float(d.get("aspd_per_step", 0.10))), pct(float(d.get("lifesteal_per_step", 0.05)))]
 		"steel_order":

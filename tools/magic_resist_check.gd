@@ -97,3 +97,48 @@ func _check_damage_types() -> void:
 	h.expect(_hit(_target(0, 100), "treasure", false, true) == 500, "forced_magic", "显式 magic 的伤害应按魔抗算")
 	# 没填魔抗：按防御兜底
 	h.expect(_hit(_target(100), "skill") == 500, "fallback_defense", "没填魔抗的单位，技能伤害按防御算")
+	_check_1202()
+
+
+# 12.02 用户定：星轨猎人箭雨改物理；黄金重骑的 bonus_vs_higher_hp 生效。
+func _check_1202() -> void:
+	# 箭雨：防御 100、魔抗 0 的目标应减半；防御 0、魔抗 100 的目标不减。攻击 1000 × 70% = 700。
+	var caster := {"uid": "c", "team": "player", "alive": true, "hp": 1000, "max_hp": 1000, "atk": 1000, "pos": Vector2.ZERO, "def": {}, "statuses": {}}
+	var armored := _target(100, 0)
+	var warded := _target(0, 100)
+	warded.uid = "t2"
+	armored["pos"] = Vector2(40, 0)
+	warded["pos"] = Vector2(60, 0)
+	DamageService.set_hit_context("skill")
+	BattleSimSkills._skill_arrow_rain(caster, [armored, warded], {"targets": 5, "damage_atk_pct": 0.70})
+	h.expect(100000 - int(armored.hp) == 350, "arrow_rain_uses_def", "箭雨应吃防御：700 打防御 100 应掉 350，实掉 %d" % (100000 - int(armored.hp)))
+	h.expect(100000 - int(warded.hp) == 700, "arrow_rain_ignores_mres", "箭雨不应吃魔抗：应掉 700，实掉 %d" % (100000 - int(warded.hp)))
+	# 箭雨放完后，同一施法上下文里别的技能伤害仍走魔抗
+	h.expect(DamageService.apply_damage(_target(0, 100), 1000, false) == 500, "skill_physical_reset", "箭雨结束后技能伤害应恢复按魔抗算")
+	DamageService.clear_hit_context()
+
+	var d := {"skill_damage": 340, "bonus_vs_higher_hp": 1.0}
+	h.expect(BattleSimSkills.gold_charge_damage({"hp": 1000}, {"hp": 1001}, d) == 680, "gold_charge_bonus", "目标当前生命更高：340 应翻成 680")
+	h.expect(BattleSimSkills.gold_charge_damage({"hp": 1000}, {"hp": 1000}, d) == 340, "gold_charge_equal", "生命相同不加伤")
+	h.expect(BattleSimSkills.gold_charge_damage({"hp": 1000}, {"hp": 5000}, {"skill_damage": 340}) == 340, "gold_charge_no_field", "没填加伤字段不加伤")
+	var merc: Dictionary = {}
+	for row in DataRegistry.get_table("mercenaries").get("mercenaries", []):
+		if str(row.get("id", "")) == "merc_taurus_charge":
+			merc = row
+	h.expect(float(merc.get("bonus_vs_higher_hp", 0.0)) > 0.0, "gold_charge_data", "黄金重骑数据应带 bonus_vs_higher_hp")
+	# 普攻也加：同一只黄金重骑打同样的靶子，自己生命低于目标时伤害翻倍。
+	var no_crit := merc.duplicate(true)
+	no_crit["crit"] = 0.0
+	var state := {"player": [], "enemy": [], "elapsed": 10.0, "visual_events": []}
+	var low: Dictionary = BattleSimShared._fighter_from_def(no_crit, 0, "player", 0, 1)
+	var high: Dictionary = low.duplicate(true)
+	high.hp = 200000
+	var dummy_a := _target(0, 0)
+	var dummy_b := _target(0, 0)
+	BattleSimulator._perform_attack(low, dummy_a, state)
+	BattleSimulator._perform_attack(high, dummy_b, state)
+	DamageService.clear_hit_context()
+	DamageService.clear_stat_context()
+	var boosted := 100000 - int(dummy_a.hp)
+	var plain := 100000 - int(dummy_b.hp)
+	h.expect(plain > 0 and boosted == plain * 2, "gold_charge_basic_bonus", "黄金重骑普攻打生命更高的目标应翻倍：平常 %d，加伤后 %d" % [plain, boosted])
