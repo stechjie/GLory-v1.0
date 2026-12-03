@@ -34,7 +34,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
-from app import chat, db, players, realtime, text_guard, voice_clips
+from app import chat, db, players, realtime, stickers, text_guard, trial, voice_clips
 from app.jwt_verify import Claims
 from app.rate_limit import RateLimited, SlidingWindowLimiter
 from app.routes.friends import _norm
@@ -56,7 +56,9 @@ ROOM_INVITE_KIND = chat.ROOM_INVITE_KIND
 PARTY_INVITE_KIND = chat.PARTY_INVITE_KIND
 # 语音消息（2026-10-11）。见 chat.VOICE_KIND 与 app/voice_clips.py。
 VOICE_KIND = chat.VOICE_KIND
-_ALLOWED_KINDS = ("text", ROOM_INVITE_KIND, PARTY_INVITE_KIND, VOICE_KIND)
+# 聊天表情（2026-11-30）。见 chat.STICKER_KIND 与 app/stickers.py。
+STICKER_KIND = chat.STICKER_KIND
+_ALLOWED_KINDS = ("text", ROOM_INVITE_KIND, PARTY_INVITE_KIND, VOICE_KIND, STICKER_KIND)
 
 # 每人每分钟最多发多少条。**只防刷屏**，不负责总量 ——
 # 总量由「每对好友只存最近 200 条」在结构上封顶（见 database/007_chat.sql）。
@@ -246,7 +248,43 @@ async def _validated_voice_payload(player_id: uuid.UUID, body: SendBody) -> dict
     return {"clip_id": str(clip.clip_id), "media": clip.media_name, "seconds": clip.seconds}
 
 
+async def validated_sticker(player_id: uuid.UUID, payload: dict | None) -> stickers.Sticker:
+    """表情消息：payload 收敛成一个合法、**这个人能用**的表情（2026-11-30）。
+
+    私聊和世界频道共用这一个（routes/world.py 也调它）：两边判据不一致的话，
+    同一个没解锁的表情会在一个渠道发得出去、另一个发不出去。
+    """
+    try:
+        return await stickers.require_usable(player_id, stickers.parse_payload(payload))
+    except stickers.StickerRejected as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message,
+                            headers={"X-Glory-Reason": exc.code}) from None
+
+
+class StickersResponse(BaseModel):
+    """这个人能用的表情 id（升序）。不在里面的就是没解锁 —— 客户端据此把它灰掉。
+
+    「哪些要解锁」只有服务端知道（看商城目录），所以客户端不能自己判：
+    清单里有、这里没有 = 锁着；清单里没有（旧包不认识）= 客户端根本不画。
+    """
+
+    usable: list[int]
+
+
 # --- 接口 ---------------------------------------------------------------------
+
+
+@router.get("/me/stickers", response_model=StickersResponse)
+async def my_stickers(
+    claims: Annotated[Claims, Depends(current_claims)],
+) -> StickersResponse:
+    me = await _me(claims)
+    try:
+        usable = stickers.usable_ids(await trial.read_usable(me.player_id))
+    except stickers.StickerUnavailable:
+        raise HTTPException(status_code=503, detail="表情暂时不可用，请稍后再试",
+                            headers={"X-Glory-Reason": "sticker_unavailable"}) from None
+    return StickersResponse(usable=usable)
 
 
 @router.get("/me/chats", response_model=ChatsResponse)
@@ -307,6 +345,9 @@ async def send_message(
         payload = _validated_party_payload(body)
     elif kind == VOICE_KIND:
         payload = await _validated_voice_payload(me.player_id, body)
+    elif kind == STICKER_KIND:
+        sticker = await validated_sticker(me.player_id, body.payload)
+        payload = stickers.validated_payload(sticker)
     else:
         payload = None
     try:
@@ -320,6 +361,9 @@ async def send_message(
     if kind == VOICE_KIND:
         # 语音的 body 由服务端写，不采用客户端传的那段（见 chat.VOICE_KIND）。
         text = voice_clips.body_text(float(payload["seconds"]))
+    elif kind == STICKER_KIND:
+        # 表情同理：body 是服务端写的「[表情：赞]」，客户端传什么都不要（见 chat.STICKER_KIND）。
+        text = stickers.body_text(sticker)
     else:
         try:
             text = text_guard.clean_chat_message(body.body)

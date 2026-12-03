@@ -27,6 +27,8 @@ const ACTION_BUTTON := preload("res://ui/components/GloryActionButton.tscn")
 const ReportDialog := preload("res://ui/components/ReportDialog.gd")
 const VoiceBubble := preload("res://ui/components/VoiceClipBubble.gd")
 const VoiceRecordButton := preload("res://ui/components/VoiceRecordButton.gd")
+# 聊天表情（2026-11-30）：选择面板与消息里的大表情，四个渠道共用。
+const StickerPicker := preload("res://ui/components/StickerPicker.gd")
 
 const AVATAR_SIZE := 40.0
 # 离底部多近算「正看着最新消息」（同 ChatScreen）。
@@ -43,6 +45,7 @@ var _notice: Label
 var _input: LineEdit
 var _send_button: Button
 var _voice_button: Control = null
+var _sticker_button: Button = null
 var _sending := false
 
 
@@ -152,6 +155,14 @@ func _build() -> void:
 	_voice_button.failed.connect(_set_notice)
 	row.add_child(_voice_button)
 
+	# 聊天表情（2026-11-30）。同语音：和文字共用那条 8 秒 CD（ChatService.send_world_sticker）。
+	_sticker_button = _button(_text("表情", "Stickers"), func() -> void:
+		StickerPicker.present(self, _on_sticker_picked))
+	_sticker_button.name = "WorldStickerButton"
+	_sticker_button.theme_type_variation = Theming.VARIATION_GHOST
+	_sticker_button.custom_minimum_size = Vector2(96, Tokens.TOUCH_MIN)
+	row.add_child(_sticker_button)
+
 	_send_button = _button(_text("发送", "Send"), _on_send_pressed)
 	_send_button.theme_type_variation = Theming.VARIATION_PRIMARY
 	_send_button.custom_minimum_size = Vector2(104, Tokens.TOUCH_MIN)
@@ -256,6 +267,19 @@ func _on_voice_clip_ready(clip: Dictionary) -> void:
 	_refresh_send_button()
 
 
+func _on_sticker_picked(sticker_id: int) -> void:
+	if _sending or ChatService.kicked:
+		return
+	_sending = true
+	_refresh_send_button()
+	var problem: String = await ChatService.send_world_sticker(sticker_id)
+	if not is_inside_tree():
+		return
+	_sending = false
+	_set_notice(problem)
+	_refresh_send_button()
+
+
 func _refresh_send_button() -> void:
 	if _send_button == null:
 		return
@@ -264,6 +288,8 @@ func _refresh_send_button() -> void:
 	_send_button.disabled = not usable
 	_send_button.text = ("%ds" % ceili(left)) if left > 0.0 else _text("发送", "Send")
 	_input.editable = not ChatService.kicked
+	if _sticker_button != null:
+		_sticker_button.disabled = not usable
 	if _voice_button != null and is_instance_valid(_voice_button):
 		_voice_button.set_disabled(not usable)
 
@@ -366,12 +392,13 @@ func _row(message: Dictionary, max_width: float) -> Control:
 		meta.add_child(name_button)
 	meta.add_child(_caption(ChatService.format_time(str(message.get("created_at", ""))), MUTED_COLOR))
 
-	if ChatService.is_voice(message):
+	var sticker_id := ChatService.sticker_of(message)
+	if ChatService.is_voice(message) or sticker_id > 0:
 		# 语音条和私聊共用一个组件（ui/components/VoiceClipBubble.gd）：
-		# 投递路不同，收到之后长得必须一样。
-		var voice := VoiceBubble.build(message, mine)
-		voice.size_flags_horizontal = Control.SIZE_SHRINK_END if mine else Control.SIZE_SHRINK_BEGIN
-		col.add_child(voice)
+		# 投递路不同，收到之后长得必须一样。表情（2026-11-30）同理，共用 StickerPicker.bubble。
+		var media := StickerPicker.bubble(sticker_id) if sticker_id > 0 else VoiceBubble.build(message, mine)
+		media.size_flags_horizontal = Control.SIZE_SHRINK_END if mine else Control.SIZE_SHRINK_BEGIN
+		col.add_child(media)
 		if mine:
 			row.add_child(col)
 			row.add_child(avatar)

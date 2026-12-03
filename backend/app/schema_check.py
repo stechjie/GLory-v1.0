@@ -39,8 +39,8 @@ from __future__ import annotations
 
 import logging
 
-from app import (db, friends, iap, invites, presence, ranked, redeem, sanctions, service_control, shop,
-                 skin_draw, trial)
+from app import (db, friends, iap, invites, presence, ranked, redeem, sanctions, season_pass, season_tasks,
+                 service_control, shop, skin_draw, trial)
 
 log = logging.getLogger("glory.schema")
 
@@ -80,11 +80,48 @@ _PREPARED: list[tuple[str, str]] = [
     # 体验卡（047）。挂了的症状：背包打不开、出战校验（存种族 / 换皮肤 / 出战名片）一起 500 ——
     # trial.read_usable 每次都要查 player_trials。
     ("trial._ACTIVE", trial._ACTIVE),
+    # 赛季通行证（049）。🔴 _ADD_XP 挂了的症状最隐蔽：对局经验在保存点里，失败只记日志 ——
+    # 所有人打完对局**静默地**不涨通行证经验，结算照常、没有任何 500（同 invites 那条）。
+    ("season_pass._CURRENT_SEASON", season_pass._CURRENT_SEASON),
+    ("season_pass._ADD_XP", season_pass._ADD_XP),
+    ("season_pass._LOCK_PASS", season_pass._LOCK_PASS),
+    ("season_pass._CLAIMS", season_pass._CLAIMS),
+    ("season_pass._ENDED", season_pass._ENDED),
+    # 通行证购买 / 买等级（051）。_LOCK_PASS 带了 levels_bought、iap.LOCK_ORDER 带了 pass_* 四列：
+    # 051 没跑时这两条先报 —— 而且 iap.LOCK_ORDER 挂了是**所有充值**都 500，比通行证页打不开严重得多。
+    ("season_pass._BUY_LEVELS", season_pass._BUY_LEVELS),
+    ("season_pass._SET_TIER", season_pass._SET_TIER),
+    # 通行证任务（050）。🔴 同样静默：任务进度在保存点里，_LOCK_TASKS / _PROGRESS 挂了的症状是
+    # 所有人的任务**永远不涨**，结算照常、没有任何 500。任务页（_READ_TASKS）倒是会 500。
+    ("season_tasks._READ_TASKS", season_tasks._READ_TASKS),
+    ("season_tasks._LOCK_TASKS", season_tasks._LOCK_TASKS),
+    ("season_tasks._INSERT_TASK", season_tasks._INSERT_TASK),
+    ("season_tasks._PROGRESS", season_tasks._PROGRESS),
+    ("season_tasks._REROLL", season_tasks._REROLL),
+    ("season_tasks._NEWS", season_tasks._NEWS),
+    ("season_tasks._FRIENDS", season_tasks._FRIENDS),
+    ("season_tasks._PRUNE", season_tasks._PRUNE),
 ]
 
 # 第二类：prepare 看不见的东西。只收「不是加列」的迁移，一条迁移一行。
 #   sql 回一行 = 在；回零行 = 缺。
 _PROBES: list[tuple[str, str, str]] = [
+    (
+        "048 chat_messages.kind 放行 sticker",
+        "select 1 from pg_constraint"
+        " where conname = 'chat_message_kind_allowed'"
+        "   and pg_get_constraintdef(oid) like '%sticker%'",
+        "私聊发表情会 HTTP 500（同 030 那次组队邀请的毛病：约束拦在 insert 那一刻）",
+    ),
+    (
+        "048 world_messages 放行 sticker（类型与 body 约束）",
+        "select 1 from pg_constraint"
+        " where conname = 'world_body_length'"
+        "   and pg_get_constraintdef(oid) like '%sticker%'"
+        " and exists (select 1 from pg_constraint where conname = 'world_kind_allowed'"
+        "   and pg_get_constraintdef(oid) like '%sticker%')",
+        "世界频道发表情会 HTTP 500（旧约束只认 text / voice）",
+    ),
     (
         "047 祈愿回执放行「只给体验卡」",
         "select 1 from pg_constraint where conname = 'pet_draws_outcome'"
@@ -178,6 +215,13 @@ _PROBES: list[tuple[str, str, str]] = [
         " where conname = 'admin_request_kind'"
         "   and pg_get_constraintdef(oid) like '%redeem_code%'",
         "后台提交建兑换码会 HTTP 500（同 030 的毛病：约束拦在 insert 那一刻，prepare 看不见）",
+    ),
+    (
+        "049 admin_requests.kind 放行 season_pass",
+        "select 1 from pg_constraint"
+        " where conname = 'admin_request_kind'"
+        "   and pg_get_constraintdef(oid) like '%season_pass%'",
+        "后台申请发通行证 VIP 会 HTTP 500（约束拦在 insert 那一刻，prepare 看不见）",
     ),
     (
         "044 redeem_claims 的 campaign 由触发器抄写",

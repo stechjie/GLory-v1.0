@@ -82,6 +82,9 @@ const WORLD_MAX_CHARS := 100
 # 一致（tools/voice_clip_check 钉着）—— 对不上的症状是语音照样发得出去，
 # 但收的人渲染成一条「[语音 12″]」的文本，点不动。
 const VOICE_KIND := "voice"
+# 聊天表情（2026-11-30）。类型词、清单都在 StickerCatalog（与 backend/app/chat.py 的 STICKER_KIND 一致）。
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
+const STICKER_KIND := StickerCatalog.KIND
 # 与 backend/app/world_chat.py 的 COOLDOWN_SEC 一致：发出去之后按钮倒数这么久，
 # 免得玩家点了才被服务器回一句「发得太快了」。
 const WORLD_COOLDOWN_SEC := 8.0
@@ -100,6 +103,12 @@ var _world_cooldown_until_msec := 0
 var _world_retry: Dictionary = {}
 # 我拉黑的人（好友码 -> true）：他们在世界频道的发言不显示。打开页签时从服务器拉一次。
 var _world_blocked: Dictionary = {}
+
+# 我能用的表情 id（/v1/me/stickers）。打开表情面板时拉一次；拉不到时是空的 ——
+# 面板照样画全部表情，只是都灰着（宁可暂时发不了，也不让人点了才被服务器回一句「没解锁」）。
+signal stickers_changed
+var usable_stickers: Array[int] = []
+var _stickers_loaded := false
 
 
 func _ready() -> void:
@@ -202,6 +211,9 @@ func reset() -> void:
 	_world_retry = {}
 	_world_blocked.clear()
 	_world_cooldown_until_msec = 0
+	# 上一个账号解锁的表情不该留给下一个人。
+	usable_stickers.clear()
+	_stickers_loaded = false
 
 
 # --- 世界频道 ------------------------------------------------------------------------
@@ -331,6 +343,53 @@ func send_world_voice(clip: Dictionary) -> String:
 		return _text("发得太快了，%d 秒后再发" % ceili(left), "Too fast. Try again in %d s" % ceili(left))
 	var result: Dictionary = await AccountManager.send_world_message(
 		"", new_client_msg_id(), VOICE_KIND, {"clip_id": clip_id})
+	var code := int(result.get("code", 0))
+	if code / 100 == 2:
+		_world_cooldown_until_msec = Time.get_ticks_msec() + int(WORLD_COOLDOWN_SEC * 1000.0)
+		var sent: Variant = (result.get("body", {}) as Dictionary).get("message")
+		if sent is Dictionary:
+			for added in _merge_world([sent]):
+				world_message_added.emit(added)
+		return ""
+	return str(result.get("error", _text("发送失败", "Failed to send")))
+
+
+# --- 聊天表情（2026-11-30，docs/聊天系统设计.md「表情」一节）-----------------------------
+
+# 拉一次「我能用哪些表情」。force = 重新拉（例如刚领了带表情的邮件）。
+func refresh_stickers(force: bool = false) -> void:
+	if _stickers_loaded and not force:
+		return
+	if not AccountManager.is_logged_in():
+		return
+	var result: Dictionary = await AccountManager.fetch_stickers()
+	if int(result.get("code", 0)) / 100 != 2:
+		return
+	var fresh: Array[int] = []
+	for raw in (result.get("body", {}) as Dictionary).get("usable", []):
+		if typeof(raw) in [TYPE_INT, TYPE_FLOAT] and int(raw) > 0:
+			fresh.append(int(raw))
+	usable_stickers = fresh
+	_stickers_loaded = true
+	stickers_changed.emit()
+
+
+func sticker_usable(sticker_id: int) -> bool:
+	return usable_stickers.has(sticker_id)
+
+
+# 一条消息是不是表情（私聊与世界频道同一个判据）。返回表情 id，不是表情返回 0。
+static func sticker_of(message: Dictionary) -> int:
+	return StickerCatalog.id_of_message(message)
+
+
+# 发一个表情到世界频道。与文字、语音共用同一条 8 秒 CD 与重试状态外的那套（同 send_world_voice）。
+func send_world_sticker(sticker_id: int) -> String:
+	var left := world_cooldown_left()
+	if left > 0.0:
+		return _text("发得太快了，%d 秒后再发" % ceili(left), "Too fast. Try again in %d s" % ceili(left))
+	var result: Dictionary = await AccountManager.send_world_message(
+		"", new_client_msg_id(), STICKER_KIND, {"sticker_id": sticker_id})
 	var code := int(result.get("code", 0))
 	if code / 100 == 2:
 		_world_cooldown_until_msec = Time.get_ticks_msec() + int(WORLD_COOLDOWN_SEC * 1000.0)

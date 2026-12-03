@@ -342,8 +342,59 @@ async function showPlayer(playerId, into, flash) {
     creditCard(p, d, who, reload),
     worldCard(d.world_recent, reload, "他最近在世界频道说的（30 条，含已删）"),
     reportsCard(d.reports_against, "别人对他的举报（最近 20 条）"),
-    walletCard(p, d, who, reload), iapCard(p, d, who, reload), tagCard(p, d, who, reload), historyCards(d));
+    walletCard(p, d, who, reload), iapCard(p, d, who, reload), seasonPassCard(p, d, who),
+    tagCard(p, d, who, reload), historyCards(d));
 }
+
+// 赛季通行证（docs/赛季通行证设计.md 第七节）。VIP / 豪华只能升、要另一个管理员批准；
+// 申请记下当时的赛季号，批准时已经换季的话执行失败，不会发到下一季。
+const PASS_TIERS = { 0: "免费", 1: "VIP", 2: "豪华" };
+const PASS_SOURCES = { gm: "后台发放", iap: "购买" };
+
+function seasonPassCard(p, d, who) {
+  const box = h("div", {});
+  const card = h("section", { class: "card" }, h("h2", {}, "赛季通行证"), box);
+  if (!p.deleted_at) {
+    let key = newKey();
+    const tier = h("select", {}, h("option", { value: "1" }, "VIP"), h("option", { value: "2" }, "豪华（VIP + 立即 30 级）"));
+    const reason = h("input", { maxlength: "200", placeholder: "例如：内部测试 / 付款未到账补偿 工单 #12" });
+    const btn = h("button", { class: "btn primary" }, "提交审批");
+    btn.addEventListener("click", action(btn, box, async () => {
+      const label = PASS_TIERS[tier.value];
+      if (!confirm(`给 ${who} 开通当前赛季通行证 ${label}\n原因：${reason.value}\n\n提交后要另一个管理员批准才会生效。`)) return "";
+      const r = await api("POST", `/admin/api/players/${p.player_id}/season-pass`,
+        { tier: parseInt(tier.value, 10), reason: reason.value, request_key: key });
+      key = newKey();
+      refreshPendingCount();
+      return r.replayed ? `这笔已经提交过了（申请 #${r.request_id}）` : `已提交申请 #${r.request_id}，等另一个管理员批准`;
+    }));
+    card.append(
+      h("p", { class: "hint" }, "只对当前赛季生效，只升不降。已经是该档或更高时批准会失败。"),
+      h("div", { class: "row" }, field("开通", tier), field("原因", reason, true), btn));
+  }
+  const rows = d.season_pass || [];
+  card.append(h("h3", {}, "各赛季"), rows.length
+    ? table(["赛季", "经验", "档位", "来源", "时间", "已领格数", "其中自动补发", "满级宝箱已领", "钻石买的等级"], rows.map((s) =>
+      h("tr", {}, h("td", {}, `第 ${s.season} 季`), h("td", { class: "num" }, num(s.xp)),
+        h("td", {}, PASS_TIERS[s.tier] || s.tier),
+        h("td", {}, s.tier_source ? `${PASS_SOURCES[s.tier_source] || s.tier_source} ${s.tier_ref || ""}` : ""),
+        h("td", {}, s.tier_at ? fmt(s.tier_at) : ""), h("td", { class: "num" }, num(s.claims)),
+        h("td", { class: "num" }, num(s.auto_claims)), h("td", { class: "num" }, num(s.overflow_claimed)),
+        h("td", { class: "num" }, num(s.levels_bought || 0)))))
+    : h("p", { class: "muted" }, "还没有通行证记录（这个人还没在有通行证的赛季里打过对局）"));
+  // 任务（050）。每日 / 每周过期不删，35 天后才清，所以能看到前几天的。
+  const tasks = d.season_tasks || [];
+  card.append(h("h3", {}, "任务（最近 60 条）"), tasks.length
+    ? table(["赛季", "类型", "日期 / 周一", "任务", "进度", "经验", "完成时间", "换过"], tasks.map((t) =>
+      h("tr", {}, h("td", {}, `第 ${t.season} 季`), h("td", {}, TASK_PERIODS[t.period] || t.period),
+        h("td", {}, t.period === "season" ? "" : t.period_key), h("td", {}, t.text || ""),
+        h("td", { class: "num" }, `${num(t.progress)} / ${num(t.target)}`), h("td", { class: "num" }, num(t.xp)),
+        h("td", {}, t.completed_at ? fmt(t.completed_at) : ""), h("td", { class: "num" }, t.rerolls ? num(t.rerolls) : ""))))
+    : h("p", { class: "muted" }, "还没有任务记录（这个人还没打开过任务页、也没在有通行证的赛季里打过对局）"));
+  return card;
+}
+
+const TASK_PERIODS = { daily: "每日", weekly: "每周", season: "赛季" };
 
 // 内部账号（员工 / 测试 / 压测）：运营数据里不算他。只影响统计，不影响他玩。
 const TAG_KINDS = { staff: "员工", qa: "测试", loadtest: "压测" };

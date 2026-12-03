@@ -78,9 +78,11 @@ func _case_same_numbers_as_custom_room() -> void:
 		"voice_buttons_same_as_custom", "自定义房间那两颗键也在 (522,779) / (608,779)")
 	# 同一套底图。
 	var src := FileAccess.get_file_as_string(LOBBY_SRC)
-	for art in ["room_parchment/chat.png", "room_parchment/start.png", "room_parchment/friends_wide.png"]:
+	for art in ["room_parchment/chat.png", "room_parchment/start.png"]:
 		_h.expect(src.contains(art) and custom.contains(art), "same_art_%s" % art.get_file().get_basename(),
 			"两个房间要用同一张底图：%s" % art)
+	_h.expect(src.contains("LobbyFriendsPanel.new()") and custom.contains("LobbyFriendsPanel.new()"),
+		"same_friends_component", "两个房间使用同一朋友面板绘制组件")
 	_h.expect(src.contains("ChatInputBar.new().present(self,"),
 		"typing_uses_input_bar", "打字走 ChatInputBar（贴屏幕顶的输入条），同自定义房间")
 	_h.expect(not src.contains("LineEdit.new()"),
@@ -163,6 +165,7 @@ func _case_preview_room_layout() -> void:
 	_h.expect(chat_list.get_child_count() == 2 and chat_list.get_child(0) is Label
 			and (chat_list.get_child(0) as Label).text.begins_with("星河："),
 		"chat_lines_plain", "消息一条一行「名字：内容」写在聊天框里")
+	await _case_chat_content(lobby)
 	# 「宠物」键：队员也有；点开列出自己的宠物，当前出战那只打勾。
 	var pet_button: Button = lobby.get("_pet_toggle")
 	_h.expect(pet_button.visible and not pet_button.disabled, "guest_has_pet_button", "队员也有「宠物」键（原来只有房主有）")
@@ -201,4 +204,46 @@ func _case_preview_room_layout() -> void:
 	lobby.call("_apply", queued)
 	_h.expect(pet_button.disabled and not drawer.visible, "pet_locked_in_queue", "排队中不能换出战宠物（键禁用、面板收起）")
 	lobby.queue_free()
+	await get_tree().process_frame
+
+
+func _case_chat_content(lobby: Control) -> void:
+	var original: Dictionary = lobby.get("_room").duplicate(true)
+	var original_locale := LocaleManager.get_locale()
+	var list: VBoxContainer = lobby.get("_chat_list")
+	var scroll: ScrollContainer = lobby.get("_chat_scroll")
+	for locale in ["zh", "en"]:
+		LocaleManager.set_locale(locale)
+		for mode in ["empty", "short", "long"]:
+			var messages: Array = []
+			if mode == "short":
+				for value in ["Sorry", "One more?", "Wait a moment"]:
+					messages.append({"name":"ming", "text":value})
+			elif mode == "long":
+				messages.append({"name":"Long Player Name", "text":("等待队友准备，一起开始下一场对局。" if locale=="zh" else "Please wait for our teammates before starting the next match. ").repeat(6)})
+			var room: Dictionary = original.duplicate(true)
+			room["messages"] = messages
+			lobby.set("_room",room)
+			lobby.call("_render_chat")
+			for frame in range(5): await get_tree().process_frame
+			var clip := scroll.get_global_rect()
+			var scale_x := scroll.get_global_transform().get_scale().x
+			var usable_left := clip.position.x + 40.0 * scale_x
+			var usable_right := clip.end.x - 40.0 * scale_x
+			for row in list.get_children():
+				_h.expect(row.get_global_rect().position.x >= usable_left - 1.0 and row.get_global_rect().end.x <= usable_right + 1.0,
+					"chat_clear_corners_%s_%s" % [locale,mode], "消息位于左右卷角内侧安全区")
+			_h.expect(clip.end.y <= (lobby.get("_phrase_button") as Control).get_global_rect().position.y + 1.0,
+				"chat_above_actions_%s_%s" % [locale,mode], "消息不盖住快捷短语和打字入口")
+			if mode == "empty":
+				var hint: Label = list.get_child(0)
+				_h.expect(hint.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER and hint.text == ("No messages yet" if locale=="en" else "还没有人说话"),
+					"chat_empty_center_%s" % locale, "空白提示居中且随语言切换")
+			elif mode == "long":
+				var bar := scroll.get_v_scroll_bar()
+				_h.expect(bar.max_value > bar.page and bar.value >= bar.max_value-bar.page-1.0,
+					"chat_wrap_scroll_%s" % locale, "长消息换行且滚动到最新内容")
+	lobby.set("_room",original)
+	LocaleManager.set_locale(original_locale)
+	lobby.call("_render_chat")
 	await get_tree().process_frame

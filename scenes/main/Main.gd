@@ -1357,6 +1357,7 @@ func _show_menu() -> void:
 	_menu.shop_requested.connect(_show_shop_screen)
 	_menu.bag_requested.connect(_show_bag_screen)
 	_menu.mail_requested.connect(_show_mail_screen)
+	_menu.season_pass_requested.connect(_show_season_pass_screen)
 	_menu.diamond_shop_requested.connect(_show_diamond_store)
 	# 付了钱还没处理完的付款交给服务器（docs/充值系统设计.md 第六节）。每次进主菜单都看一眼：
 	# 只查本机的 Google 付款记录，没有就什么都不发。不做进门条件。
@@ -1619,6 +1620,10 @@ func _show_skin_acquisition(skin_id: String) -> void:
 	if skin_id == "prep_skin_ice":
 		_show_announcements_screen(0, "events", _show_pet_screen_skins)
 		return
+	# 通行证奖励的皮肤（ShopScreen.PASS_SKINS）：直接打开赛季通行证页。
+	if skin_id == "prep_skin_coral":
+		_show_season_pass_screen()
+		return
 	_show_shop_screen()
 	var screen := _newest_screen_with("open_skin_acquisition")
 	if screen != null:
@@ -1699,6 +1704,7 @@ func _show_shop_screen() -> void:
 	# 外观页冰雪棋盘「去活动」：七日登录在「新闻 / 活动」的活动页签，返回回商城外观页。
 	screen.events_requested.connect(func() -> void:
 		_show_announcements_screen(0, "events", _show_shop_appearance))
+	screen.season_pass_requested.connect(_show_season_pass_screen)
 	_page_back_route = _show_menu
 	add_child(screen)
 
@@ -1746,6 +1752,18 @@ func _show_bag_screen() -> void:
 func _show_mail_screen() -> void:
 	_clear()
 	var screen := _instantiate_screen("res://scenes/menu/MailScreen.tscn")
+	if screen == null:
+		_show_menu()
+		return
+	screen.back_requested.connect(_show_menu)
+	_page_back_route = _show_menu
+	add_child(screen)
+
+
+# 赛季通行证（docs/赛季通行证设计.md）。同邮件：返回主菜单时那边会重拉钱包和入口红点。
+func _show_season_pass_screen() -> void:
+	_clear()
+	var screen := _instantiate_screen("res://scenes/menu/SeasonPassScreen.tscn")
 	if screen == null:
 		_show_menu()
 		return

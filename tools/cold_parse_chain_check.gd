@@ -168,6 +168,10 @@ const TARGETS: Array[Dictionary] = [
 	{"kind": "script", "path": "res://scenes/menu/AnnouncementScreen.gd"},
 	# 2026-11-29 七日登录从商城搬进活动页签，新文件单列（同上：新代码没人「连带」解析）。
 	{"kind": "script", "path": "res://scenes/menu/SevenDayLoginPanel.gd"},
+	# 2026-11-30 赛季通行证页（docs/赛季通行证设计.md），新文件单列。
+	{"kind": "script", "path": "res://scenes/menu/SeasonPassScreen.gd"},
+	# 2026-12-01 通行证任务完成提示（主菜单 preload 它）。
+	{"kind": "script", "path": "res://scripts/account/SeasonTaskNews.gd"},
 	{"kind": "script", "path": "res://scenes/menu/ShopScreen.gd"},
 	{"kind": "script", "path": "res://scenes/menu/BagScreen.gd"},
 	{"kind": "script", "path": "res://scenes/menu/ChatScreen.gd"},

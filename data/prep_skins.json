@@ -9,6 +9,8 @@
 
 	"_sale": "要卖就在 data/shop.json 加一个 kind=prep_skin、grants=这里 id 的商品。不在 shop.json 里的皮肤一律免费。",
 
+	"_coral_note": "珊瑚（prep_skin_coral，2026-12-01）是第 1 季通行证免费轨 Lv50 的奖励。board.png 是概念图 art_ref/coral_s1/refs/concept_board.png 缩成 1672x941 的临时底图（有点糊），美术出正式图后直接替换那一张、重拍 preview.png（tools/prep_skin_preview_capture）。没有气泡效果，满场光点先用淡青色萤火虫代替。",
+
 	"skins": [
 		{
 			"id": "prep_skin_default",
@@ -43,6 +45,16 @@
 			"refresh_fx": "wisp",
 			"river_drop": 0.067,
 			"river_glow_style": "pulse"
+		},
+		{
+			"id": "prep_skin_coral",
+			"name": "珊瑚",
+			"name_en": "Coral",
+			"firefly_color": [0.72, 0.95, 1.0],
+			"refresh_fx": "wisp",
+			"river_drop": 0.067,
+			"river_glow_style": "pulse",
+			"brightness": 0.85
 		}
 	]
 }

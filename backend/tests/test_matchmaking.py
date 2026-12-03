@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, loadout, matchmaking, players
+from app import db, loadout, matchmaking, players, stickers
 from app import service_control
 _REAL_SERVICE_READ = service_control.read
 from app.config import get_settings
@@ -1049,6 +1049,8 @@ def test_card_with_five_ai_seats_still_fits() -> None:
     fat = _loadout(
         player_name="字" * 24, avatar="upload:" + "a" * 64, avatar_frame="upload:" + "b" * 64,
         pet="p" * 32, races=[("r%02d" % i) + "x" * 29 for i in range(loadout.MAX_RACES)],
+        # 2026-11-30 聊天表情：带满、按三位数 id 量（app/stickers.py 的 MAX_CARD_STICKERS）。
+        stickers=tuple(range(1000 - stickers.MAX_CARD_STICKERS, 1000)),
     )
     longest = max(matchmaking.AI_NAMES, key=lambda n: len(n.encode("utf-8")))
     ai = [{"slot": i, "name": longest, "avatar": "avatar_052", "tier": 4} for i in range(1, 6)]

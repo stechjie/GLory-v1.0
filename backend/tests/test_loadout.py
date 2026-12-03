@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
 
-from app import avatar_catalog, db, loadout, players, shop, trial
+from app import avatar_catalog, db, loadout, players, shop, stickers, trial
 from app.config import get_settings
 from app.jwt_verify import Claims, TokenError
 from app.main import app
@@ -206,6 +206,8 @@ def test_max_size_card_fits_what_the_battle_server_accepts(card_key) -> None:
         pet="p" * 32,
         races=[("r%02d" % i) + "x" * 29 for i in range(loadout.MAX_RACES)],
         prep_skin="prep_skin_" + "s" * 54,
+        # 2026-11-30 聊天表情：带满 MAX_CARD_STICKERS 个、每个按三位数 id 量（app/stickers.py）。
+        stickers=tuple(range(1000 - stickers.MAX_CARD_STICKERS, 1000)),
     )
     # 匹配对局的名片最长（多了会合键 / 队伍 / 模式 / 位置），按它量。
     card = loadout.sign(loadout.card_payload(fat, match_uid="f" * 32, team=1, mode="ranked", seat=2))

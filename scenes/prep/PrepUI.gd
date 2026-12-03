@@ -1802,6 +1802,9 @@ func _build_chat_entry() -> void:
 	# 点头像「不看留言 / 恢复看留言」之后，那个人之前说的也要马上藏起来 / 放回来。
 	if not NetworkService.room_chat_log.mutes_changed.is_connected(_render_chat_record):
 		NetworkService.room_chat_log.mutes_changed.connect(_render_chat_record)
+	# 聊天表情顶替左上角头像（2026-11-30）：有人发了就马上画，到点由 _refresh_ready_speaking 换回来。
+	if not NetworkService.seat_stickers_shown.changed.is_connected(_refresh_ready_stickers):
+		NetworkService.seat_stickers_shown.changed.connect(_refresh_ready_stickers)
 	# The room log survives scene rebuilds; show the same conversation here on every round.
 	_render_chat_record()
 	NetworkService.room_chat_log.mark_all_seen()
@@ -1959,6 +1962,12 @@ func _build_chat_panel() -> void:
 	header_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_child(header_gap)
+	# 聊天表情（2026-11-30）：标题栏上一颗「表情」，点开直接是表情格子、不弹键盘。
+	# 放在标题栏而不是往面板里加一排：面板高度固定（往上弹、压着右下那一列），再加一排就顶出去了。
+	var sticker_button := PrepWidgets.make_menu_button("ui_prep_chat_stickers", Vector2(84, 38), 15,
+		_open_sticker_input)
+	sticker_button.name = "PrepChatStickers"
+	header.add_child(sticker_button)
 	var close_button := PrepWidgets.make_menu_button("×", Vector2(42, 38), 19, _toggle_chat_panel)
 	close_button.name = "PrepChatClose"
 	header.add_child(close_button)
@@ -2120,11 +2129,26 @@ func _scroll_chat_record_to_bottom() -> void:
 func _open_text_input() -> void:
 	if _chat_panel != null and is_instance_valid(_chat_panel):
 		_chat_panel.visible = false
+	_present_chat_input(false)
+
+
+# 聊天面板标题栏上的「表情」（2026-11-30）：同一个输入条，只是一打开就是表情格子、不弹键盘。
+func _open_sticker_input() -> void:
+	if _chat_panel != null and is_instance_valid(_chat_panel):
+		_chat_panel.visible = false
+	_present_chat_input(true)
+
+
+func _present_chat_input(sticker_first: bool) -> void:
 	var send := func(text: String) -> String:
 		return NetworkService.team_send_text(text, _chat_team_only)
+	# 表情按当前范围发（备战期默认只给队友，同短语与文字）。
+	var send_sticker := func(sticker_id: int) -> String:
+		return NetworkService.team_send_sticker(sticker_id, _chat_team_only)
 	ChatInputBar.new().present(self, send,
 		{"scope_text": _chat_scope_text, "on_scope_pressed": _toggle_chat_scope,
-		"on_phrase": _send_chat_phrase, "transparent_frame": true})
+		"on_phrase": _send_chat_phrase, "transparent_frame": true,
+		"on_sticker": send_sticker, "sticker_first": sticker_first})
 
 
 func _toggle_chat_scope() -> void:
@@ -2154,6 +2178,8 @@ func _teardown_chat_entry() -> void:
 		NetworkService.room_chat_log.entry_added.disconnect(_on_prep_chat_logged)
 	if NetworkService.room_chat_log.mutes_changed.is_connected(_render_chat_record):
 		NetworkService.room_chat_log.mutes_changed.disconnect(_render_chat_record)
+	if NetworkService.seat_stickers_shown.changed.is_connected(_refresh_ready_stickers):
+		NetworkService.seat_stickers_shown.changed.disconnect(_refresh_ready_stickers)
 	if _voice_controls != null:
 		_voice_controls.teardown()
 
@@ -2763,6 +2789,51 @@ func _refresh_ready_speaking() -> void:
 	for badge in _ready_dots:
 		if is_instance_valid(badge) and badge.has_meta("slot"):
 			VoiceControls.show_speaking_mic(badge, badge.visible and VoiceService.slot_speaking(int(badge.get_meta("slot"))))
+	# 表情到点了换回头像：搭这个 0.2 秒的计时器，不另开一个。
+	_refresh_ready_stickers()
+
+
+# 聊天表情顶替头像（2026-11-30，状态在 NetworkService.seat_stickers_shown）。
+#
+# 头像徽章里的 Frame / Portrait 只动 self_modulate：_refresh_ready_indicator 每次只换它们的贴图，
+# 不碰 modulate，两边各管各的、不会互相冲掉；也不影响徽章上的准备勾和「正在说话」小麦克风。
+const StickerCatalog := preload("res://scripts/multiplayer/StickerCatalog.gd")
+
+func _refresh_ready_stickers() -> void:
+	if GameState.tutorial_mode or not NetworkService.team_active:
+		return
+	for badge in _ready_dots:
+		if not is_instance_valid(badge) or not badge.has_meta("slot"):
+			continue
+		var slot := int(badge.get_meta("slot"))
+		var sticker := badge.get_node_or_null("Sticker") as TextureRect
+		if sticker == null:
+			continue
+		var sticker_id := NetworkService.seat_stickers_shown.active(slot)
+		if sticker_id > 0 and NetworkService.room_chat_log.is_muted(slot, NetworkService.team_seat_profiles):
+			sticker_id = 0   # 被「屏蔽留言」的人：记录里藏了，头像上也不顶
+		var texture: Texture2D = StickerCatalog.texture(sticker_id) if sticker_id > 0 else null
+		var on: bool = texture != null and badge.visible
+		if on and sticker.texture != texture:
+			sticker.texture = texture
+			_pop_in_sticker(sticker)
+		sticker.visible = on
+		if not on:
+			sticker.texture = null
+		var hidden_alpha := 0.0 if on else 1.0
+		for path in ["Frame", "PortraitMask/Portrait"]:
+			var layer := badge.get_node_or_null(path) as CanvasItem
+			if layer != null and layer.self_modulate.a != hidden_alpha:
+				layer.self_modulate.a = hidden_alpha
+
+
+# 表情冒出来时弹一下（缩放 0.6 → 1.08 → 1），一眼看得出「他刚发了个表情」。
+func _pop_in_sticker(node: Control) -> void:
+	node.pivot_offset = node.size * 0.5
+	node.scale = Vector2(0.6, 0.6)
+	var tween := create_tween()
+	tween.tween_property(node, "scale", Vector2(1.08, 1.08), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_property(node, "scale", Vector2.ONE, 0.08)
 
 
 # 点（鼠标或手指）头像：弹出这个座位的卡片。再点同一个或点别处就关。
@@ -3066,6 +3137,17 @@ func _create_ready_avatar_badge() -> Control:
 	portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	mask.add_child(portrait)
 
+	# 聊天表情（2026-11-30）：有人发表情时整块顶替头像 + 框，几秒后换回（_refresh_ready_stickers）。
+	# 加在准备勾之前：勾画在表情上面，「谁准备好了」照样看得见。
+	var sticker := TextureRect.new()
+	sticker.name = "Sticker"
+	sticker.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	sticker.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	sticker.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sticker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sticker.visible = false
+	badge.add_child(sticker)
+
 	var check := Label.new()
 	check.name = "ReadyCheck"
 	check.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
@@ -3132,6 +3214,8 @@ func _refresh_ready_indicator() -> void:
 		var is_ready := st == "dummy" or (slot < ready_arr.size() and bool(ready_arr[slot]))
 		var check := badge.get_node("ReadyCheck") as Label
 		check.visible = is_ready
+	# 上面换了头像与框的贴图：正在顶着表情的那几个要接着顶着。
+	_refresh_ready_stickers()
 
 func _create_bench_portrait_card(index: int) -> BenchCellButton:
 	var card := BenchCellButton.new()

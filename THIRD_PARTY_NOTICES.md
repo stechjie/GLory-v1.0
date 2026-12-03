@@ -144,6 +144,12 @@ Starter_Vfx 在 `effects/vfx3d/vfxv2/reference_packages/`。全路径见机器�
 | --- | --- | --- | --- |
 | `assets/fonts/Knewave-Regular.ttf` | **SIL Open Font License 1.1** — 随包提供 `Knewave-OFL.txt`（第 3、10 行） | ✅ 是 | 作者 Tyler Finck。OFL 要求保留许可证文本，已随字体一同保留，且不在任何 `exclude_filter` 内 |
 
+## 3b. 聊天表情图（2026-11-30）
+
+| 资源 | 来源 | 许可证 | 可再分发 | 备注 |
+| --- | --- | --- | --- | --- |
+| `assets/ui/stickers/sticker_001.png`（😀 开心）、`sticker_002.png`（👍 赞） | Google Noto Emoji，`github.com/googlefonts/noto-emoji` 的 `2D/png/128/emoji_u1f600.png`、`emoji_u1f44d.png`，2026-11-30 下载、未改像素 | 仓库 README「License」一节：**图片资源为 Apache License 2.0**，字体为 SIL OFL 1.1。下载当天仓库根目录的 `LICENSE` 文件已换成 OFL 1.1 原文，所以两份原文都随图保留：`assets/ui/stickers/NOTO_EMOJI_LICENSE_APACHE-2.0.txt`（取自该仓库 `v2.042` 标签的 LICENSE）、`NOTO_EMOJI_LICENSE_OFL-1.1.txt`（下载当天的根目录 LICENSE） | ✅ 是（两种许可证都允许商用与随游戏分发，要求保留许可证文本） | 测试用的两张，以后换成自家美术只改 `data/stickers.json` 的 `source`。拿这批开源图收费在法律上允许，但玩家观感未必好 —— 见 `docs/聊天系统设计.md`「表情」一节 |
+
 ---
 
 ## 4. 代码

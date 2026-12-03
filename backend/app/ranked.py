@@ -43,7 +43,7 @@ import secrets
 import uuid
 
 from app import shop
-from app import sanctions, progression
+from app import sanctions, progression, season_pass, season_tasks
 
 log = logging.getLogger("glory.ranked")
 
@@ -296,6 +296,13 @@ async def settle(conn, report: dict) -> None:
             await progression.award_match(
                 conn, seat["player_id"], report["match_uid"], report["mode"],
                 int(report["rounds"]), result)
+            # 通行证经验（docs/赛季通行证设计.md 第四节）。在保存点里、自己不抛异常；
+            # 被 AI 代打超过一半回合的不给。
+            await season_pass.award_match(
+                conn, seat["player_id"], report["mode"], int(report["rounds"]), result,
+                int(seat.get("ai_rounds") or 0))
+            # 通行证任务（设计第十节）：涨进度、做完的当场加经验。同样在保存点里、不抛异常。
+            await season_tasks.record_match(conn, seat["player_id"], report, seat, result)
         await _settle_credit(conn, report, seats)
 
 
